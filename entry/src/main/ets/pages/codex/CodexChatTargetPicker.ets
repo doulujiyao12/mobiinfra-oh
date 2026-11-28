@@ -1,5 +1,5 @@
 import { UIContext } from '@kit.ArkUI';
-import { AppTheme } from '../../utils/AppTheme';
+import { confirmCodexDelegation } from './CodexDelegationDialog';
 import { CodexCredentialStore } from './CodexCredentialStore';
 import { CodexClient } from './CodexClient';
 import { CodexChatTarget } from './CodexChatTypes';
@@ -52,19 +52,13 @@ export async function pickCodexChatTarget(uiContext: UIContext, task: string,
     if (index === null) { return null; }
     const workspace = workspaces[index];
     if (workspace === undefined) { return null; }
-    let confirmed: number;
-    try {
-      const result = await uiContext.getPromptAction().showDialog({ title: '委托 Codex',
-        message: computer.name + ' · ' + workspace.name + '\n\n' + task +
-          '\n\n将新建独立会话，允许工作目录内修改，额外操作请求批准。' +
-          (imageCount > 0 ? '\n会发送本条消息附带的 ' + imageCount + ' 张图片。' : '') +
-          (classroom ? '\n生成的文件会返回发起委托的课堂或课程页面。' : '\n文本及最终交付文件将返回此聊天，由手机 Agent 继续处理。'),
-        buttons: [{ text: '取消', color: AppTheme.dialogText('#747B87') },
-          { text: '开始委托', color: AppTheme.dialogText('#5968FF') }] });
-      confirmed = result.index;
-    } catch (e) { return null; }
-    if (confirmed !== 1) { return null; }
+    const summary = computer.name + ' · ' + workspace.name + '\n\n' + task +
+      '\n\n将新建独立会话，允许工作目录内修改，额外操作请求批准。' +
+      (imageCount > 0 ? '\n会发送本条消息附带的 ' + imageCount + ' 张图片。' : '') +
+      (classroom ? '\n生成的文件会返回发起委托的课堂或课程页面。' : '\n文本及最终交付文件将返回此聊天，由手机 Agent 继续处理。');
+    const settings = await confirmCodexDelegation(uiContext, summary, info.models || []);
+    if (settings === null) { return null; }
     if (secretary) { setSecretaryTarget(computer.id, workspace.id); }
-    return { connectionId: computer.id, workspaceId: workspace.id };
+    return { connectionId: computer.id, workspaceId: workspace.id, settings: settings };
   } finally { client.close(); }
 }

@@ -9,7 +9,7 @@ import { CodexCredentialStore } from './CodexCredentialStore';
 import { CodexArtifactStore, validateCodexArtifact } from './CodexArtifactStore';
 import { CodexChatStore } from './CodexChatStore';
 import { CodexChatExecution, CodexChatRequest, CodexChatResult, CodexChatRun, CodexChatTarget, codexChatResult,
-  codexChatFinalAnswer, validCodexChatRunId } from './CodexChatTypes';
+  codexChatFinalAnswer, delegationModelSettings, validCodexChatRunId } from './CodexChatTypes';
 import { CodexAnswer, CodexApproval, CodexArtifact, CodexEnvelope, CodexLocalArtifact, CodexModel, CodexWorkspace,
   CODEX_MAX_FILE_BYTES, codexTaskBusy, codexExecutionNotice, mergeCodexTask } from './CodexTypes';
 
@@ -82,7 +82,8 @@ export class CodexChatService {
         previous.status !== 'completed' || !previous.submitted || !safeTaskId(previous.taskId))) {
         throw new Error('只能继续本聊天中已完成的 Codex 委托；状态不明时请先同步原卡片');
       }
-      const target: CodexChatTarget | null = previous !== null ? { connectionId: previous.connectionId, workspaceId: previous.workspaceId } :
+      const target: CodexChatTarget | null = previous !== null ? { connectionId: previous.connectionId, workspaceId: previous.workspaceId,
+        settings: previous.model ? { model: previous.model, effort: previous.effort || '' } : undefined } :
         await execution.selectTarget(request.task, execution.imagePaths.length);
       if (execution.isCancelled() || target === null) {
         return { ok: false, status: 'rejected', runId: '', computer: '', summary: '', files: [], received: 0, error: '用户取消委托' };
@@ -105,9 +106,15 @@ export class CodexChatService {
       if (workspace === undefined) { throw new Error('电脑端已移除此工作目录，请重新选择'); }
       run.workspaceName = workspace.name; run.computerName = operation.info.name || run.computerName || 'Codex 电脑';
       const models = operation.info.models || [];
-      const model: CodexModel | undefined = models.find((item: CodexModel) => item.isDefault === true) || models[0];
-      if (model === undefined) { throw new Error('电脑端尚未提供可用的 Codex 模型'); }
-      run.model = model.model || model.id; run.effort = model.defaultReasoningEffort || '';
+      if (!models.length) { throw new Error('电脑端尚未提供可用的 Codex 模型'); }
+      const choice = target.settings;
+      const model = choice ? models.find((item: CodexModel) => (item.model || item.id) === choice.model) :
+        models.find((item: CodexModel) => item.isDefault === true) || models[0];
+      if (!model || (choice?.effort && !model.supportedReasoningEfforts?.some(item => item.reasoningEffort === choice.effort))) {
+        throw new Error('电脑端可用的模型或思考强度已变更，请重新发起委托并选择');
+      }
+      const settings = choice || delegationModelSettings(model);
+      run.model = settings.model; run.effort = settings.effort;
       this.requireCurrent(operation);
       if (execution.isCancelled() || operation.stopRequested) { run.status = 'cancelled'; this.save(operation); return codexChatResult(run); }
       if (previous !== null) {

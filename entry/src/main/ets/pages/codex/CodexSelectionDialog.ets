@@ -4,12 +4,15 @@ import { showToastSafely } from '../../utils/PromptSafe';
 
 export interface CodexSelectionOption { id: string; title: string; subtitle: string; }
 
-class CodexSelectionParams {
+export class CodexDialogActions {
+  onFinish: (index: number) => void = (_index: number): void => {};
+}
+
+class CodexSelectionParams extends CodexDialogActions {
   title: string = '';
   description: string = '';
   options: CodexSelectionOption[] = [];
   folder: boolean = false;
-  onFinish: (index: number) => void = (_index: number): void => {};
 }
 
 @Component
@@ -86,20 +89,24 @@ export async function showCodexSelectionDialog(uiContext: UIContext, title: stri
   if (options.length === 0) { throw new Error('没有可选项目'); }
   const params = new CodexSelectionParams();
   params.title = title; params.description = description; params.options = options; params.folder = folder;
+  const content = new ComponentContent(uiContext, wrapBuilder(codexSelectionBuilder), params);
+  return await openCodexDialog(uiContext, params, content);
+}
+
+export async function openCodexDialog<T extends CodexDialogActions>(uiContext: UIContext, params: T,
+  content: ComponentContent<T>): Promise<number | null> {
   let selectedIndex: number = -1;
   let closing: boolean = false;
-  let content: ComponentContent<CodexSelectionParams> | null = null;
   let resolveDismissal: (value: number | null) => void = (_value: number | null): void => {};
   const disappeared = new Promise<number | null>((resolve): void => { resolveDismissal = resolve; });
   params.onFinish = (index: number): void => {
-    if (closing || content === null) { return; }
+    if (closing) { return; }
     selectedIndex = index; closing = true;
     uiContext.getPromptAction().closeCustomDialog(content).catch((): void => {
       closing = false; selectedIndex = -1;
       showToastSafely('弹窗关闭失败，请重试');
     });
   };
-  content = new ComponentContent(uiContext, wrapBuilder(codexSelectionBuilder), params);
   try {
     await uiContext.getPromptAction().openCustomDialog(content, {
       alignment: DialogAlignment.Center, autoCancel: true,

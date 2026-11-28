@@ -150,6 +150,28 @@ async function main() {
   assert.equal(calls.filter(c => c.route === '/v1/tasks').length, creates);
   assert.equal(e.store.load(first.runId).artifacts.length, 1);
   assert.equal(result.files.length, 1, 'prior turn deliveries must not attach to a revision');
+  // Delegation confirms a computer-specific model/effort pair and keeps it for follow-ups.
+  const configured = backend(); e = env();
+  configured.info.models.push({ id: 'other-id', model: 'other-model', defaultReasoningEffort: 'low',
+    supportedReasoningEfforts: [{ reasoningEffort: 'low' }, { reasoningEffort: 'high' }] });
+  const choose = (model, effort) => async () => ({ connectionId: 'pc-a', workspaceId: 'work', settings: { model, effort } });
+  const chosen = await e.service.execute(request, { ...e.execution, selectTarget: choose('other-model', 'high') });
+  assert.equal(chosen.status, 'completed', chosen.error);
+  for (const {body} of calls.filter(c => c.route === '/v1/tasks' || c.route.endsWith('/turns'))) {
+    assert.equal(body.model, 'other-model'); assert.equal(body.effort, 'high');
+  }
+  result = await e.service.execute({ task: 'Continue', continueRunId: chosen.runId }, e.execution);
+  assert.equal(result.status, 'completed', result.error);
+  const continuedTurn = calls.filter(c => c.route.endsWith('/turns')).at(-1);
+  assert.equal(continuedTurn.body.model, 'other-model'); assert.equal(continuedTurn.body.effort, 'high');
+  const mutationsBefore = calls.filter(c => c.body).length;
+  for (const selectTarget of [choose('removed', 'low'), choose('other-model', 'unsupported')]) {
+    result = await e.service.execute(request, { ...e.execution, selectTarget });
+    assert.equal(result.status, 'failed'); assert.equal(calls.filter(c => c.body).length, mutationsBefore);
+  }
+  result = await e.service.execute(request, { ...e.execution, selectTarget: choose('other-model', '') });
+  assert.equal(result.status, 'completed', result.error);
+  assert.equal(e.store.load(result.runId).effort, '');
   // Cross-chat IDs, malformed IDs and rejected user selections never submit.
   const count = calls.length;
   const invalid = await e.service.execute({ ...request, continueRunId: first.runId }, { ...e.execution, sessionId: 'other-chat' });
@@ -217,8 +239,9 @@ async function main() {
   // A classroom owns its own run, sends selected files after confirmation and receives the three documents.
   b = backend(); e = env();
   const lessonId = randomUUID();
+  b.info.models.push({ model: 'study-model', supportedReasoningEfforts: [{ reasoningEffort: 'high' }] });
   mocks['@kit.CoreFileKit'].fileIo.accessSync = p => p === e.dir + '/recording-analysis/' + lessonId + '/classroom';
-  const materials = {...e.execution,sessionId:'classroom:'+lessonId,
+  const materials = {...e.execution,sessionId:'classroom:'+lessonId,selectTarget:choose('study-model','high'),
     uploadMaterials:async upload=>[await upload('classroom.zip','YWJj')]};
   result = await e.service.execute(request,{...materials,selectTarget:async()=>null});
   assert.equal(result.status,'rejected');assert.equal(calls.length,0);
@@ -236,6 +259,8 @@ async function main() {
   assert.deepEqual(copy(e.store.load(result.runId).files.map(f=>f.name)),['课堂笔记.docx','知识要点.docx','模拟试题.docx']);
   assert.equal(calls.find(c=>c.route==='/v1/uploads').body.image,false);
   assert.deepEqual(calls.find(c=>c.route.endsWith('/turns')).body.attachments,['upload-1']);
+  assert.equal(calls.find(c=>c.route==='/v1/tasks').body.model,'study-model');
+  assert.equal(calls.find(c=>c.route.endsWith('/turns')).body.effort,'high');
   // Unsupported connectors fail before dispatch; in-app delegation has no second privacy gate.
   b = backend(); e = env(); b.info.permissionSettingsSupported = false;
   result = await e.service.execute(request, e.execution); assert.equal(result.status, 'failed');
