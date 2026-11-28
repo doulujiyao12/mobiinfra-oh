@@ -230,7 +230,7 @@ function consume(buffer: ArrayBuffer): void {
       port.postMessage(event);
       lastMeterAt = now;
     }
-    if (listenedSamples >= sampleLimit) { requestStop('已达到单次 6 小时监听上限，已有录音已保存'); }
+    if (listenedSamples >= sampleLimit) { requestStop('已达到单次 6 小时聆听上限，已有录音已保存'); }
   } catch (error) {
     requestStop(`录音已停止：${errorText(error as BusinessError)}`);
   }
@@ -277,7 +277,7 @@ async function startCapture(selectedMode: RecordingMode, selectedSensitivity: Re
     capturer = await createCapturer();
     if (mode === 'speech') { voiceDetector = createDetector(inputRate, detectionProfile(sensitivity).speechAggressiveness); }
     gate = new AudioGate(inputRate, mode, (pcm: ArrayBuffer): boolean => {
-      if (voiceDetector === undefined) { throw new Error('人声检测器不可用，请重新开始监听'); }
+      if (voiceDetector === undefined) { throw new Error('人声检测器不可用，请重新开始聆听'); }
       return voiceDetector.process(pcm);
     }, sensitivity);
     capturer.on('readData', consume);
@@ -303,7 +303,7 @@ async function startCapture(selectedMode: RecordingMode, selectedSensitivity: Re
         if (!running || closing) { return; }
         checkpoint();
         if (Date.now() - startedAt >= MAX_SESSION_SECONDS * 1000) {
-          requestStop('已达到单次 6 小时监听上限，已有录音已保存');
+          requestStop('已达到单次 6 小时聆听上限，已有录音已保存');
         }
         if (Date.now() - lastAudioAt > 10000) {
           requestStop('麦克风数据已中断，请检查权限并重新开始录音');
@@ -344,8 +344,8 @@ async function stopCapture(reason: string): Promise<void> {
   saving = false;
   closing = false;
   starting = false;
-  const notice: string = reason === '监听已结束' ?
-    (sessionBytes > 0 ? '监听已结束，录音已保存' : '监听已结束，没有检测到可保存的片段') : reason;
+  const notice: string = reason === '聆听已结束' ?
+    (sessionBytes > 0 ? '聆听已结束，录音已保存' : '聆听已结束，没有检测到可保存的片段') : reason;
   send('stopped', failure.length > 0 ? failure : notice);
   publishLibrary();
   if (failure.length === 0 && sessionBytes > 0 && activeName.length > 0) {
@@ -372,7 +372,7 @@ async function dispatch(command: CaptureCommand): Promise<void> {
       await stopCapture(`无法录音：${errorText(error as BusinessError)}`);
     }
   } else if (command.kind === 'stop') {
-    if (!closing) { await stopCapture(command.reason || '监听已结束'); }
+    if (!closing) { await stopCapture(command.reason || '聆听已结束'); }
   } else if (command.kind === 'list') {
     publishLibrary();
   } else if (command.kind === 'delete') {

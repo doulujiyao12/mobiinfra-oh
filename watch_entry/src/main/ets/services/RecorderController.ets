@@ -210,7 +210,7 @@ class RecorderController {
     }
   }
 
-  stop(reason: string = '监听已结束'): void {
+  stop(reason: string = '聆听已结束'): void {
     if (this.state.status !== 'recording' && this.state.status !== 'starting') { return; }
     this.clearTransitionTimer();
     this.state.status = 'stopping';

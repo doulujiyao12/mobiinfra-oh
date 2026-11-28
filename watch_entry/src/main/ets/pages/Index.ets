@@ -309,7 +309,7 @@ struct Index {
         else { recorderController.start().catch(() => {}); }
       })
       if (this.recording()) {
-        Text(`监听 ${formatDuration(this.snapshot.listeningMs)}`)
+        Text(`聆听 ${formatDuration(this.snapshot.listeningMs)}`)
           .fontSize(11).fontColor(WatchTheme.textMuted).margin({ top: 5 })
       } else {
         Button(`${this.modeLabel()} · ${this.sensitivityLabel(this.sensitivityFor(this.snapshot.mode))}`)
