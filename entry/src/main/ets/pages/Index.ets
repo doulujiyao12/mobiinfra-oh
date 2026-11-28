@@ -1,4 +1,5 @@
 import { AppTheme } from '../utils/AppTheme';
+import { HomeGuidePlace } from './home/HomeEmptyGuide';
 import { HomeCodexRequest } from '../datamanager/HomeCodexContext';
 import { HOME_CODEX_DELIVERY_GOAL } from '../datamanager/HomeCodexBrief';
 import { prepareHomeCodexAttachments } from './home/HomeCodexAttachments';
@@ -8389,6 +8390,18 @@ struct Index {
           await this.refreshHomeTaskSuggestions(true);
         },
         desk: this.secretaryDesk,
+        onOpenGuidePlace: (place: HomeGuidePlace): void => {
+          if (place === 'review') {
+            this.taskConfigViewOpen = false;
+            this.currentTab = MainTabIndex.Task;
+          } else if (place === 'recording') {
+            this.currentTab = MainTabIndex.Summary;
+            router.pushUrl({ url: 'pages/recording/RecordingPage' }).catch((): void => { showToastSafely('暂时无法打开录音'); });
+          } else {
+            this.openSettingsFromTab(place === 'mail' ? SettingsSectionId.MailAnalysis : SettingsSectionId.CalendarAnalysis,
+              MainTabIndex.Summary);
+          }
+        },
         onDailyReview: (): void => {
           this.taskConfigViewOpen = false;
           this.homeReviewRequested = true;

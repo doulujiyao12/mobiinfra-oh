@@ -17,6 +17,7 @@ import { HomeNote, HomeNoteFilter, HomeNoteSource, SecretaryAssignment, Secretar
   recommendedHomeRoute, secretaryRouteLabel, secretaryStatus } from './HomeSecretary';
 import { HomeSecretaryDesk } from './HomeSecretaryDesk';
 import { SecretaryNoteCard } from './SecretaryNoteCard';
+import { HomeEmptyGuide, HomeGuidePlace } from './HomeEmptyGuide';
 import { SecretaryPortrait } from './SecretaryPortrait';
 
 @Component
@@ -37,6 +38,7 @@ export struct HomePage {
   onSendComfortMessage: (concern: HomeComfortConcern, history: HomeComfortChatMessage[]) => Promise<string> =
     async (): Promise<string> => '';
   onSetRecommendationCompleted: (id: string, completed: boolean) => void = (): void => {};
+  onOpenGuidePlace: (place: HomeGuidePlace) => void = (): void => {};
   onDailyReview: () => void = (): void => {};
   onDelegate: (note: HomeNote, assignment: SecretaryAssignment, retry: boolean) => Promise<void> = async (): Promise<void> => {};
   onOpenJob: (job: SecretaryJob) => void = (): void => {};
@@ -71,6 +73,10 @@ export struct HomePage {
     clearTimeout(this.bubbleTimer);
     this.endDrag();
     this.bubble = '';
+  }
+
+  private emptyGuideVisible(): boolean {
+    return this.profile.recommendations.length === 0 && this.taskSuggestions.length === 0 && !this.taskSuggestionsLoading;
   }
 
   private countLabel(): string {
@@ -338,6 +344,11 @@ export struct HomePage {
             (note.suggestion?.category || note.reminder?.tag || '') + '/' + String(note.completed) + '/' +
             String(note.canDelegate) + '/' + this.jobLabel(note.key))
         }.width('100%')
+      } else if (this.emptyGuideVisible()) {
+        if (this.filter === 'suggestion' && this.taskSuggestionError) {
+          Text(this.taskSuggestionError).fontSize(14).fontColor($r('app.color.ui_text_secondary'))
+        }
+        HomeEmptyGuide({ onOpen: this.onOpenGuidePlace })
       } else {
         Text(this.filter === 'suggestion' ? (this.taskSuggestionsLoading ? '正在整理推荐' :
           (this.taskSuggestionError || '暂时没有新推荐')) : (this.filter === 'life' ? '暂无需要处理的生活琐事' : '暂时没有待办事项'))
