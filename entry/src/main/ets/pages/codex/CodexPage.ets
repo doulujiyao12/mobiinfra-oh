@@ -22,13 +22,14 @@ import { CodexConnectionsView, CodexConnectionSetup } from './CodexConnectionVie
 import { CodexWorkspaceHeader, CodexHistoryDrawer } from './CodexChatViews';
 import { chatComposerBarHeight, chatComposerTextAreaHeight } from '../chat/ChatPageTypes';
 import { parseCodexPairingInput } from './CodexPairingInput';
-import { CodexHelpParams, CodexHelpSection } from './CodexHelpContent';
+import { CODEX_DESKTOP_SHARING_HELP, CodexHelpParams, CodexHelpSection } from './CodexHelpContent';
 import {
   CODEX_MAX_FILE_BYTES, CodexConnection, CodexModel, CodexWorkspace, CodexTask, CodexTaskSummary,
   CodexAttachment, CodexItem, CodexApproval, CodexAnswer, CodexEffort, CodexServiceTier, CodexTurnBody, CodexArtifact, CodexLocalArtifact,
   CodexEnvelope, CodexHistoryLoad,
   normalizeCodexOrigin, codexTaskBusy, codexStatusLabel, CodexSavedConnection, CodexScreen, CODEX_PAIRING_PREFIX,
-  codexApprovalLabel, codexExecutionNotice, codexLinkLabel, mergeCodexTask, codexTimeline, codexTimelineKey, CodexTimelineEntry
+  codexApprovalLabel, codexDesktopSharingFailed, codexExecutionNotice, codexLinkLabel,
+  mergeCodexTask, codexTimeline, codexTimelineKey, CodexTimelineEntry
 } from './CodexTypes';
 
 const COMPUTER_HISTORY_REFRESH_MS: number = 30000;
@@ -80,6 +81,7 @@ export struct CodexPage {
   @State private attachments: CodexAttachment[] = [];
   @State private busy: boolean = false;
   @State private errorText: string = '';
+  private sharingHelpThreadId: string = '';
   @State private networkText: string = '';
   @State private expandedTools: string[] = [];
   @State private followOutput: boolean = true;
@@ -200,6 +202,7 @@ export struct CodexPage {
     this.draft = ''; this.models = []; this.workspaces = []; this.serverName = ''; this.expandedTools = [];
     this.modelsRefreshing = false; this.modelsStale = false; this.serviceTiersSupported = false; this.serviceTier = '';
     this.errorText = ''; this.networkText = ''; this.busy = false; this.polling = false;
+    this.sharingHelpThreadId = '';
     this.localArtifacts = []; this.receivingArtifactId = ''; this.artifactProgress = ''; this.artifactError = '';
     this.artifactsSupported = false; this.artifactRetryAt = 0;
     this.resetComputerHistory();
@@ -641,6 +644,28 @@ export struct CodexPage {
     return this.taskUpdatesSupported && task !== null && !task.external &&
       (task.desktopConnected === true || codexTaskBusy(task.status) || task.id === this.submittingTaskId);
   }
+  private showDesktopSharingHelp(): void {
+    this.getUIContext().showAlertDialog({
+      title: '暂时无法共享电脑会话',
+      message: CODEX_DESKTOP_SHARING_HELP,
+      primaryButton: { value: '知道了', action: () => {} },
+      secondaryButton: { value: '查看连接指南', action: () => { this.openHelp(CodexHelpSection.Connect); } }
+    });
+  }
+  private maybeShowDesktopSharingHelp(id: string, error: string): void {
+    if (!id || !this.active || !this.connected || this.screen !== CodexScreen.Workspace ||
+      this.sharingHelpThreadId === id || !codexDesktopSharingFailed(error)) { return; }
+    this.sharingHelpThreadId = id;
+    this.showDesktopSharingHelp();
+  }
+  private checkTaskSharingHelp(task: CodexTask): void {
+    if (task.desktopConnected === true && !task.error && this.sharingHelpThreadId === task.id) {
+      this.sharingHelpThreadId = '';
+    }
+    if (task.sharedThread === true || task.external === true) {
+      this.maybeShowDesktopSharingHelp(task.id, task.error || '');
+    }
+  }
   private applyTask(task: CodexTask): void {
     if (this.task !== null && this.task.id === task.id && task.revision < this.task.revision) { return; }
     this.task = task;
@@ -650,6 +675,7 @@ export struct CodexPage {
       (task.executionTransport !== 'desktop' || task.lastRequestConfirmed === true)) {
       this.pendingRequestId = ''; this.draft = ''; this.attachments = [];
     }
+    this.checkTaskSharingHelp(task);
     this.scrollToLatest();
   }
   private async poll(): Promise<void> {
@@ -684,6 +710,7 @@ export struct CodexPage {
     } catch (e) {
       if (epoch === this.epoch && generation === this.pollGeneration) {
         this.networkText = (e as Error).message || '读取暂时失败，正在重试。电脑端任务会继续运行。';
+        if (task?.sharedThread === true) { this.maybeShowDesktopSharingHelp(taskId, this.networkText); }
         this.retryDelay = Math.min(this.retryDelay * 2, 15000) + Math.floor(Math.random() * 500);
       }
     } finally {
@@ -699,6 +726,7 @@ export struct CodexPage {
     if (this.busy) { return; }
     this.cancelTaskPoll();
     this.task = null; this.attachments = []; this.pendingRequestId = ''; this.errorText = '';
+    this.sharingHelpThreadId = '';
     this.draft = '';
     this.localArtifacts = []; this.artifactError = ''; this.artifactRetryAt = 0;
     this.expandedTools = []; this.historyOpen = false;
@@ -725,9 +753,15 @@ export struct CodexPage {
         this.olderItems = []; this.historyCursor = result.task.historyCursor || '';
         this.pendingResumeRequestId = ''; this.pendingResumeFingerprint = '';
         this.receiveArtifacts(result.task);
+        this.checkTaskSharingHelp(result.task);
         this.scrollToLatest(true);
       }
-    } catch (e) { if (epoch === this.epoch) { this.errorText = (e as Error).message; } }
+    } catch (e) {
+      if (epoch === this.epoch) {
+        this.errorText = (e as Error).message;
+        this.maybeShowDesktopSharingHelp(id, this.errorText);
+      }
+    }
     finally { if (epoch === this.epoch) { this.busy = false; this.schedulePoll(10); } }
   }
   private async send(): Promise<void> {
@@ -781,6 +815,7 @@ export struct CodexPage {
     } catch (e) {
       if (epoch === this.epoch && (!submittedRequestId || this.pendingRequestId === submittedRequestId)) {
         this.errorText = ((e as Error).message || '发送失败') + '。请刷新任务状态确认；重试会沿用同一请求编号。';
+        this.maybeShowDesktopSharingHelp(this.task?.id || '', this.errorText);
       }
     } finally { if (epoch === this.epoch) { this.submittingTaskId = ''; this.busy = false; this.schedulePoll(LIVE_TASK_POLL_GAP_MS); } }
   }
@@ -796,7 +831,12 @@ export struct CodexPage {
       const result = await this.client.call('/v1/tasks/' + this.task.id + '/' + action,
         { id: approvalId, decision: decision, answers: answers });
       if (epoch === this.epoch && result.task !== undefined) { this.applyTask(result.task); }
-    } catch (e) { if (epoch === this.epoch) { this.errorText = (e as Error).message; } }
+    } catch (e) {
+      if (epoch === this.epoch) {
+        this.errorText = (e as Error).message;
+        this.maybeShowDesktopSharingHelp(this.task?.id || '', this.errorText);
+      }
+    }
     finally { if (epoch === this.epoch) { this.busy = false; this.schedulePoll(500); } }
   }
   private async pickAttachment(source: 'album' | 'camera' | 'file'): Promise<void> {
@@ -1295,6 +1335,11 @@ export struct CodexPage {
               Button('重新读取连接').fontSize(13).backgroundColor(Color.Transparent).fontColor(AppTheme.text('#5968FF'))
                 .enabled(!this.busy).onClick(() => { this.errorText = ''; this.restoreConnections(); })
             }
+          }
+          if (this.screen === CodexScreen.Workspace &&
+            (codexDesktopSharingFailed(this.errorText) || codexDesktopSharingFailed(this.task?.error || ''))) {
+            Button('查看共享指引').fontSize(13).height(36).backgroundColor(Color.Transparent)
+              .fontColor(AppTheme.text('#5968FF')).onClick(() => { this.showDesktopSharingHelp(); })
           }
         }.padding({ left: 20, right: 20, top: 16, bottom: 24 }).width('100%')
           .onAreaChange(() => { this.contentSizeChanged(); })

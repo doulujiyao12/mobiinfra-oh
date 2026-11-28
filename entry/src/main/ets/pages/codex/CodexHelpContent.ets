@@ -69,6 +69,13 @@ export function codexDownloads(): CodexDownload[] {
 
 export const CODEX_DOWNLOAD_NOTICE: string = '请先在电脑安装 Codex 桌面版或 CLI，再下载与你电脑芯片匹配的连接器。安装包未签名，Mac 未公证。';
 export const CODEX_PAIRING_NOTE: string = '配对码 5 分钟内有效，只能使用一次。请粘贴完整配对信息或导入配对文件；证书指纹不是 token。不要公开配对码和文件。';
+export const CODEX_WINDOWS_SHARE_RESTART: string = '重启并共享';
+export const CODEX_MAC_SHARE_RESTART: string = '重启 ChatGPT 并启用共享';
+const DESKTOP_SHARING_PATH: string = 'ClawMate Codex → 连接设置 → 桌面会话共享';
+const REOPEN_SHARED_SESSION: string = '共享就绪后，先在电脑打开原会话，再从手机左上角菜单的「电脑会话」选择同一条。';
+export const CODEX_DESKTOP_SHARING_HELP: string = '请先在电脑确认当前任务状态。任务结束后，在电脑打开下面的入口。\n\n' +
+  DESKTOP_SHARING_PATH + '\nWindows 点击「' + CODEX_WINDOWS_SHARE_RESTART + '」。\nmacOS 点击「' +
+  CODEX_MAC_SHARE_RESTART + '」。\n\n' + REOPEN_SHARED_SESSION;
 
 const DESKTOP_NOTES: string[] = [
   CODEX_PAIRING_NOTE,
@@ -98,7 +105,12 @@ function desktopGuide(platform: CodexPlatform): CodexGuide {
       emphasis: '异地连接或局域网 IP 经常变化时，建议先按 Tailscale 教程组网。', command: '' },
     { title: '生成配对二维码', body: '在电脑「手机配对」选择手机能访问的本机地址：同一 Wi-Fi 选局域网 IP，Tailscale 选 100 开头的 IP。点击「生成配对信息」，保持二维码页面打开。', command: '' },
     { title: '手机扫码或粘贴配对', body: '手机打开 Codex → 创建连接 → 扫描二维码，核对电脑名称和地址后连接。也可导入电脑导出的配对文件，或粘贴完整配对信息；不要填写「连接保护」里的指纹。', command: '' },
-    { title: '开始第一条任务', body: '连接后选择项目，发送「概括这个项目的结构」。之后可在「我的连接」轻点电脑重连，右侧菜单可断开或删除连接。电脑端连接器需保持运行。', command: '' }
+    { title: '开始第一条任务', body: '连接后选择项目，发送「概括这个项目的结构」。之后可在「我的连接」轻点电脑重连，右侧菜单可断开或删除连接。电脑端连接器需保持运行。', command: '' },
+    { title: '开启桌面会话共享', body: '在电脑打开「' + DESKTOP_SHARING_PATH + '」，等当前任务结束后点击「' +
+      (mac ? CODEX_MAC_SHARE_RESTART : CODEX_WINDOWS_SHARE_RESTART) + '」。桌面未运行时选择「' +
+      (mac ? '以共享模式打开 ChatGPT' : '以共享方式打开') + '」。' + REOPEN_SHARED_SESSION,
+      emphasis: mac ? '如果 ChatGPT 没有自动退出，在电脑按 ⌘Q，ClawMate 会继续打开。' :
+        '如果状态显示「待确认」，先打开 Codex 主窗口，再回到 ClawMate 点「重新检查」。', command: '' }
   );
   const links: CodexHelpLink[] = [{ title: '下载连接器', url: CODEX_RELEASE_URL },
     { title: '网页版指南', url: GUIDE_ROOT + platform + '.md' }];
