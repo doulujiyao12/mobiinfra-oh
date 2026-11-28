@@ -15,6 +15,8 @@ const answer = (today, summary = '一条可见消息') => JSON.stringify({summar
 
 function assertRetryTemperature(first, retry) {
   assert.deepEqual(first.slice(0, 4), retry.slice(0, 4));
+  assert.equal(first[5], first[3] === 4096 ? 10000 : undefined);
+  assert.equal(retry[5], first[5]);
   assert.deepEqual(clone(retry[4]), {
     ...clone(first[4] || {}), temperature: Math.min(2, (first[4]?.temperature ?? 0) + 0.2)
   });

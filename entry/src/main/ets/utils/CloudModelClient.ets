@@ -1397,8 +1397,7 @@ export class CloudModelClient {
   }
 
   async chatImageQuestion(question: string, imageBase64: string, config: CloudModelConfig, maxTokens: number = 1024,
-    chatOptions?: CloudChatOptions): Promise<string> {
-    // workflow 图片问答保留独立的输出预算，读取超时统一限制为 20 秒。
+    chatOptions?: CloudChatOptions, readTimeoutMs: number = GUI_IMAGE_ANALYSIS_READ_TIMEOUT_MS): Promise<string> {
     let imageUrl: CloudImageUrl = {
       url: 'data:image/jpeg;base64,' + imageBase64
     };
@@ -1411,16 +1410,17 @@ export class CloudModelClient {
       text: question
     };
     return this.chatMessages(config.deciderBaseUrl, [{ role: 'user', content: [imagePart, textPart] }],
-      cloudDeciderApiKey(config), config.deciderModel, maxTokens, GUI_IMAGE_ANALYSIS_READ_TIMEOUT_MS, chatOptions);
+      cloudDeciderApiKey(config), config.deciderModel, maxTokens, readTimeoutMs, chatOptions);
   }
 
-  async chatImagesQuestion(question: string, imageBase64List: string[], config: CloudModelConfig): Promise<string> {
+  async chatImagesQuestion(question: string, imageBase64List: string[], config: CloudModelConfig,
+    readTimeoutMs: number = GUI_IMAGE_ANALYSIS_READ_TIMEOUT_MS): Promise<string> {
     // GUI 任务总结需要对照最近多张截图，按时间顺序组织图片并标注最后一张为最新状态。
     if (imageBase64List.length === 0) {
       throw new Error('chatImagesQuestion requires at least one image');
     }
     if (imageBase64List.length === 1) {
-      return this.chatImageQuestion(question, imageBase64List[0], config);
+      return this.chatImageQuestion(question, imageBase64List[0], config, 1024, undefined, readTimeoutMs);
     }
     let content: CloudContentPart[] = [];
     content.push({
@@ -1448,7 +1448,7 @@ export class CloudModelClient {
       text: question
     });
     return this.chatMessages(config.deciderBaseUrl, [{ role: 'user', content: content }],
-      cloudDeciderApiKey(config), config.deciderModel, 1024, GUI_IMAGE_ANALYSIS_READ_TIMEOUT_MS);
+      cloudDeciderApiKey(config), config.deciderModel, 1024, readTimeoutMs);
   }
 
   async analyzeGalleryImage(imageBase64: string, ocrText: string, exifText: string, config: GalleryCloudModelConfig): Promise<string> {

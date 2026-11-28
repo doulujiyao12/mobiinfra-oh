@@ -33,6 +33,7 @@ const VARIABLE_PATTERN: RegExp = /\$\{([^}]+)\}/g;
 export const DEFAULT_MAX_GUI_STEPS: number = 20;
 export const DEFAULT_GUI_TASK_RESULT_EXTRACTION_SCREENSHOT_COUNT: number = 2;
 const VLM_QA_MAX_ATTEMPTS: number = 2;
+const GUI_SUMMARY_READ_TIMEOUT_MS: number = 10000;
 const SUMMARY_CHAT_OPTIONS: CloudChatOptions = { repetition_penalty: 1.1 };
 
 export function resolveGuiTaskMaxSteps(step: WorkflowStep): number {
@@ -1112,7 +1113,7 @@ export class WorkflowRunner {
       this.log('GUI 任务结果提取开始，截图数：' + String(imageBase64List.length));
       this.ensureNotCancelled();
       response = await this.cloudClient.chatImagesQuestion(prompt, imageBase64List,
-        this.cloudConfigProvider());
+        this.cloudConfigProvider(), GUI_SUMMARY_READ_TIMEOUT_MS);
       this.ensureNotCancelled();
       if (response.trim().length === 0) {
         throw new Error('empty VLM result extraction response');
@@ -1253,8 +1254,8 @@ export class WorkflowRunner {
     this.log('VLM QA request started: ' + actualId);
     // Summary is the only visual evidence extraction stage. Preserve full page
     // transcripts (including speakers and replies) instead of truncating at 1024.
-    let result = await this.requestVlmQa(actualId, prompt, imageBase64, mode === 'summary' ? 4096 : 1024,
-      inputs.json_schema, true, mode === 'summary' ? SUMMARY_CHAT_OPTIONS : undefined);
+    let result = await this.requestVlmQa(actualId, prompt, imageBase64, mode === 'summary',
+      inputs.json_schema, true);
     let response = result.response;
     this.ensureNotCancelled();
     this.log('VLM QA response:\n' + response);
@@ -1288,8 +1289,9 @@ export class WorkflowRunner {
 
   // Only inference and response validation are retried. Device actions and log commits
   // stay outside this boundary, so a retry reads the same evidence without duplicating work.
-  private async requestVlmQa(actualId: string, prompt: string, imageBase64: string, maxTokens: number,
-    schema?: Object, showProgress: boolean = false, chatOptions?: CloudChatOptions): Promise<VlmQaResponse> {
+  private async requestVlmQa(actualId: string, prompt: string, imageBase64: string, isSummary: boolean,
+    schema?: Object, showProgress: boolean = false): Promise<VlmQaResponse> {
+    const chatOptions = isSummary ? SUMMARY_CHAT_OPTIONS : undefined;
     let lastError = '';
     for (let attempt = 1; attempt <= VLM_QA_MAX_ATTEMPTS; attempt++) {
       this.ensureNotCancelled();
@@ -1313,8 +1315,8 @@ export class WorkflowRunner {
         };
       }
       try {
-        response = await this.cloudClient.chatImageQuestion(prompt, imageBase64, this.cloudConfigProvider(), maxTokens,
-          attemptOptions);
+        response = await this.cloudClient.chatImageQuestion(prompt, imageBase64, this.cloudConfigProvider(), isSummary ? 4096 : 1024,
+          attemptOptions, isSummary ? GUI_SUMMARY_READ_TIMEOUT_MS : undefined);
         this.ensureNotCancelled();
         let result = this.validateVlmQaResponse(response, schema);
         if (result.recovered_fields !== undefined && result.recovered_fields.length > 0) {
@@ -1394,7 +1396,7 @@ export class WorkflowRunner {
 
   private async startSummaryJob(actualId: string, prompt: string, imageBase64: string): Promise<SummaryJobResult> {
     try {
-      let result = await this.requestVlmQa(actualId, prompt, imageBase64, 4096, undefined, false, SUMMARY_CHAT_OPTIONS);
+      let result = await this.requestVlmQa(actualId, prompt, imageBase64, true);
       return {
         ok: true,
         actual_id: actualId,
