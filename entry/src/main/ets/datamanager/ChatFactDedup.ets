@@ -86,7 +86,7 @@ export class ChatFactDedupWindow {
     this.days.set(day, bucket.slice(0, CHAT_DEDUP_LOCAL_LIMIT));
   }
 
-  select(fact: CandidateFact, entry: SourceEntry, batches: StringMap): ChatFactDedupSelection {
+  select(fact: CandidateFact, entry: SourceEntry, batches: StringMap, contact?: string): ChatFactDedupSelection {
     let result: ChatFactDedupSelection = { exact: null, candidates: [], inspected: 0 };
     if (!isIsoDate(fact.source_date)) { return result; }
     // These are calendar date keys, not instants in the device time zone.
@@ -102,6 +102,7 @@ export class ChatFactDedupWindow {
     let raw = normalizeLookupText(fact.raw_excerpt);
     let scored: ScoredChatRecord[] = [];
     recent.forEach((record: AggregatedRecord) => {
+      if (contact !== undefined && record.wechat_card?.contact !== contact) { return; }
       if (!numbersCompatible(fact.normalized_fact, record.normalized_fact)) { return; }
       let sameCollection = isSameChatCollection(record, entry, batches);
       let existingKey = normalizeLookupText(record.normalized_fact);

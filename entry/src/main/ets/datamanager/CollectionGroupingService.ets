@@ -110,7 +110,35 @@ export function emptyCollectionGroupsDocument(spec: CollectionTabSpec): Collecti
   };
 }
 
+function wechatTopicGroups(events: IndexedEvent[]): CollectionGroupState[] {
+  const buckets = new Map<string, IndexedEvent[]>();
+  for (const event of events) {
+    const card = event.wechat_card;
+    if (!card) { continue; }
+    const owner = card.contact || ('未识别/' + event.event_id);
+    // Encode the complete topic, not its truncated display title or a broad keyword.
+    const key = encodeURIComponent(owner) + '/' + encodeURIComponent(card.topic) +
+      (card.standalone ? '/' + encodeURIComponent(event.event_id) : '');
+    const bucket = buckets.get(key);
+    if (bucket) { bucket.push(event); } else { buckets.set(key, [event]); }
+  }
+  const groups: CollectionGroupState[] = [];
+  buckets.forEach((items: IndexedEvent[], key: string): void => {
+    const card = items[0].wechat_card!;
+    const title = (card.contact || '未识别会话') + ' · ' + card.topic;
+    const group = groupFromEvents('chat', '聊天记录', title, items);
+    group.title_topic = card.topic;
+    group.group_id = 'wechat-topic/' + key;
+    groups.push(group);
+  });
+  return groups;
+}
+
 export function heuristicCollectionGroups(tabId: string, title: string, events: IndexedEvent[]): CollectionGroupState[] {
+  if (tabId === 'chat' && events.some(event => !!event.wechat_card)) {
+    const legacy = heuristicCollectionGroups(tabId, title, events.filter(event => !event.wechat_card));
+    return legacy.concat(wechatTopicGroups(events)).sort((a, b) => b.time.localeCompare(a.time));
+  }
   let grouped: EventGroupMap = {};
   events.forEach((event: IndexedEvent) => {
     let key = heuristicGroupKey(tabId, event);
@@ -300,6 +328,24 @@ export class CollectionGroupingService {
     if (events.length === 0) {
       return [];
     }
+    if (spec.tabId === 'chat' && events.some(event => !!event.wechat_card)) {
+      const legacyEvents = events.filter(event => !event.wechat_card);
+      const legacyIds = new Set<string>(legacyEvents.map(event => event.event_id));
+      const kept: CollectionGroupState[] = [];
+      previous.groups.forEach((group: CollectionGroupState): void => {
+        if (group.group_id.startsWith('wechat-topic/')) { return; }
+        const ids = group.event_ids.filter(id => legacyIds.delete(id));
+        if (!ids.length) { return; }
+        if (ids.length === group.event_ids.length) { kept.push(group); }
+        else {
+          const copy = copyCollectionGroup(group);
+          copy.event_ids = ids; copy.meta = ids.length + ' 条'; kept.push(copy);
+        }
+      });
+      const missing = legacyEvents.filter(event => legacyIds.has(event.event_id));
+      return kept.concat(heuristicCollectionGroups(spec.tabId, spec.title, missing), wechatTopicGroups(events))
+        .sort((a, b) => b.time.localeCompare(a.time));
+    }
     if (spec.tabId === 'personal-info') {
       // 个人信息只使用本地固定分组，避免额外提交详细资料做分组或把具体值写入分组标题。
       return heuristicCollectionGroups(spec.tabId, spec.title, events);
@@ -387,6 +433,7 @@ function collectionGroupEventInputParts(event: IndexedEvent): string[] {
     (event.entities || []).join(','),
     entityMentionsFingerprint(event)
   ];
+  if (event.wechat_card) { parts.push(event.wechat_card.contact, event.wechat_card.topic, event.wechat_card.title, String(!!event.wechat_card.standalone)); }
   return parts;
 }
 

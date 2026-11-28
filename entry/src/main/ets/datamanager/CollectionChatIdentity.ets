@@ -17,14 +17,24 @@ export function collectionChatName(value: string): string {
   return name;
 }
 
+export function wechatConversationHeader(text: string): string {
+  const heading = /微信联系人[「“]([^」”\n]+)[」”]/.exec(text);
+  const header = /(?:会话名称|会话标题)\s*[:：]\s*([^\n｜|]+?)(?=\s+(?:-\s*)?(?:位置|联系人|采集范围|会话类型|时间范围|消息数)\s*[:：]|[\n｜|]|$)/.exec(text);
+  return collectionChatName(header ? header[1] : '') || collectionChatName(heading ? heading[1] : '');
+}
+
+export function collectionFileContact(ref: string): string {
+  let base = ref.split('/').pop() || '';
+  try { base = decodeURIComponent(base); } catch (e) { }
+  const parts = base.replace(/#.*$/, '').replace(/\.state\.json$/, '').replace(/\.md$/, '').split('__');
+  // Automatic WeChat summaries use a run ID as the filename and may cover multiple conversations.
+  if (parts.length < 3 || parts[1] === 'wechat_auto_summary') { return ''; }
+  return collectionChatName(parts.slice(2).join('__'));
+}
+
 function referencedContact(event: IndexedEvent): string {
-  for (let ref of [event.source_state_file || ''].concat(event.source_refs || [])) {
-    let base = ref.split('/').pop() || '';
-    try { base = decodeURIComponent(base); } catch (e) { }
-    base = base.replace(/#.*$/, '').replace(/\.state\.json$/, '').replace(/\.md$/, '');
-    let parts = base.split('__');
-    if (parts.length < 3) { continue; }
-    let name = collectionChatName(parts.slice(2).join('__'));
+  for (const ref of [event.source_state_file || ''].concat(event.source_refs || [])) {
+    const name = collectionFileContact(ref);
     if (name) { return name; }
   }
   return '';
@@ -77,4 +87,15 @@ export function collectionChatIdentity(event: IndexedEvent): CollectionChatIdent
     (event.source_state_file ? event.source_state_file + '#' + event.record_id : event.event_id);
   let scope = batches.join('|') + ':' + evidence;
   return { key: app + ':anonymous:' + scope, name: app === 'wechat' ? '微信会话' : '聊天会话', known: false };
+}
+
+export function wechatCaptureContact(event: IndexedEvent): string {
+  if (event.wechat_card) { return event.wechat_card.contact; }
+  const text = (event.normalized_fact || '') + '\n' + (event.summary || '');
+  const named = wechatConversationHeader(text) || referencedContact(event);
+  if (named) { return named; }
+  // A sender or an addressee in a group message does not identify the conversation.
+  if (/群聊|群成员|发送人\s*[:：]/.test(text)) { return ''; }
+  const identity = collectionChatIdentity(event);
+  return identity.known ? identity.name : '';
 }

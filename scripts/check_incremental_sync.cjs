@@ -385,7 +385,7 @@ test('production declarations check changed business modules with strict types a
   const sources=new Map(),etsRoot=path.join(root,'entry/src/main/ets');
   const actual=['datamanager/WorkflowRunEvidence','datamanager/WorkflowRunEvidenceTask','datamanager/SyncWorkSlice','datamanager/ProfileBlockCache','datamanager/IndexWriteBatch','datamanager/SyncMetrics','datamanager/MemoryChangeJournal',
     'datamanager/DailyLogReferenceCompatibility','utils/DailyLogEntryIdentity',
-    'datamanager/CollectionChatIdentity','datamanager/PersonMemoryStore','datamanager/PersonMemory',
+    'pages/collection/CollectionGroupSelection','datamanager/CollectionChatIdentity','datamanager/WechatCollectionPresentation','datamanager/PersonMemoryStore','datamanager/PersonMemory',
     'datamanager/HomeCodexContext','datamanager/CollectionProfileNote','datamanager/EventAnalysisPolicy',
     'datamanager/ModelJsonResponse','datamanager/ChatMessageEvidence','datamanager/ProfileEvidence',
     'datamanager/ProfileRequestCodec','datamanager/ChatCollectionContext','datamanager/MemorySemanticSearch','utils/MemorySupplement',
@@ -3085,6 +3085,75 @@ function readableGroup(id,title,events) {
     event_ids:events.map(e=>e.event_id),source_input_hash:'',
     event_input_hashes:Object.fromEntries(events.map(e=>[e.event_id,collectionGroupEventInputFingerprint(e)]))};
 }
+test('new WeChat cards use conversation headers and message bodies; topic grouping isolates people and generic replies',async()=>{
+  const {wechatCollectionCard,wechatTranscriptFacts}=load(base+'WechatCollectionPresentation');
+  const {CollectionGroupingService}=load(base+'CollectionGroupingService');
+  const entry={file_name:'wechat.md',entry_text:'会话类型：群聊\n会话名称：园区项目组（12）\n- 位置：左侧｜发送人：虎虎｜聊天对象：我｜时间原文：昨天｜原文：工位图已经发出'};
+  const offline=wechatTranscriptFacts({...entry,entry_text:entry.entry_text.replaceAll('\n',' ')+
+    ' - 位置：右侧｜发送人：我｜聊天对象：虎虎｜时间原文：今天｜原文：明天下午一起量工位'},[{model_notes:'heuristic_split'}]);
+  assert.equal(offline.length,2);assert.equal(offline[1].summary,'我说：“明天下午一起量工位”');
+  const card=wechatCollectionCard(entry,{summary:entry.entry_text,normalized_fact:'',chat_topic:'新办公室工位布局确认'});
+  assert.equal(card.contact,'园区项目组');assert.equal(card.title,'虎虎说：“工位图已经发出”');
+  const vague=wechatCollectionCard(entry,{summary:'虎虎发来了办公室布局图',normalized_fact:'',chat_topic:'日常沟通'});
+  assert.equal(vague.topic,'虎虎发来了办公室布局图');assert.equal(vague.standalone,true);
+  const old=readableChatEvent('old','虎虎','群聊'),saved=readableGroup('old-group','虎虎 · 群聊',[old]);
+  const snapshot=JSON.stringify(saved);
+  const cards=[card,card,{...card,contact:'设计组'},vague,vague];
+  const fresh=cards.map((c,i)=>({...old,event_id:'fresh'+i,wechat_card:c}));
+  const service=new CollectionGroupingService(paths,storage,{},null);
+  const groups=await service.buildGroupsForTab({tabId:'chat',title:'聊天记录'},[old,...fresh],{}, {groups:[saved]});
+  assert.equal(JSON.stringify(groups.find(g=>g.group_id==='old-group')),snapshot);
+  assert.equal(groups.length,5); assert.deepEqual(clone(groups.find(g=>g.title==='园区项目组 · 新办公室工位布局确认').event_ids).sort(),['fresh0','fresh1']);
+});
+test('capture day view splits conversations, preserves historical cards and counts each capture day once',()=>{
+  const day='2026-11-20', next='2026-11-21';
+  const legacy=readableChatEvent('old','虎虎','群聊',{source_refs:[day+'/a.md#1',day+'/a.md#2',next+'/a.md#3']});
+  const named=(id,name)=>({...legacy,event_id:id,source_refs:[day+'/a.md#1'],wechat_card:{contact:name,title:'卡片',topic:'话题'}});
+  const unknown=readableChatEvent('unknown','批次','群聊',{source_state_file:'com.tencent.mm__wechat_auto_summary__batch.md.state.json',
+    source_refs:[day+'/com.tencent.mm__wechat_auto_summary__batch.md#1'],summary:'',normalized_fact:'发送人：虎虎｜聊天对象：我'});
+  const mail=event('mail',day,{source_state_file:'com.huawei.photos__gallery-analysis__微信截图.md.state.json'});
+  const events=[legacy,named('direct','虎虎'),named('team','设计/A组'),unknown,mail];
+  const topics=[{events:events.map(e=>({id:e.event_id,thumbnailUri:'',summary:e.summary}))}];
+  const before=JSON.stringify({topics,events});
+  const facade=Object.create(DataManagerFacade.prototype);
+  const days=facade.captureDayGroups(events,topics);
+  assert.equal(days[0].time,next);
+  assert.equal(days.length,5);
+  const tiger=days.find(group=>group.title===day+' - 微信 · 虎虎');
+  assert.deepEqual(clone(tiger.events.map(row=>row.id)),['old','direct']);
+  assert.equal(days.find(g=>g.title===day+' - 微信 · 会话未识别').events[0].id,'unknown');
+  assert.equal(days.find(g=>g.title===day+' - 图库').events[0].id,'mail');
+  const team=days.find(group=>group.title===day+' - 微信 · 设计/A组');
+  assert(team && team.id.endsWith(encodeURIComponent('设计/A组')));
+  assert.equal(JSON.stringify({topics,events}),before);
+  // Cold route restoration queries the scene index but materializes only matching rows.
+  const materialized=[];
+  facade.indexService={query:()=>({events})};
+  facade.collectionEventView=e=>{materialized.push(e.event_id);return topics[0].events.find(row=>row.id===e.event_id);};
+  assert.deepEqual(clone(facade.loadCollectionGroupViewModel(3,team.id)),clone(team));
+  assert.deepEqual(materialized,['team']);
+  assert.equal(facade.loadCollectionGroupViewModel(3,'capture-day/'+day).eventCount,5,'older routes retain whole-day membership');
+  assert.equal(facade.loadCollectionGroupViewModel(3,'capture-day/2000-01-01'),null);
+});
+test('collection navigation reuses only the selected scene and group then releases the snapshot',()=>{
+  const {CollectionGroupSelection}=load('entry/src/main/ets/pages/collection/CollectionGroupSelection');
+  const group={id:'capture-day/2026-11-20/wechat/foo',events:[]};
+  CollectionGroupSelection.prepare(3,group);
+  assert.equal(CollectionGroupSelection.take(1,group.id),null);
+  assert.equal(CollectionGroupSelection.take(3,'other'),null);
+  const page=fs.readFileSync(path.join(root,'entry/src/main/ets/pages/collection/CollectionGroupDetailPage.ets'),'utf8');
+  const method=page.slice(page.indexOf('  private loadGroup()'),page.indexOf('  private applyGroup('));
+  const probe=ts.transpileModule('class Probe {'+method+'} exports.Probe=Probe;',{
+    compilerOptions:{target:ts.ScriptTarget.ES2021,module:ts.ModuleKind.CommonJS}
+  });
+  const exported={};
+  vm.runInNewContext(probe.outputText,{exports:exported,CollectionGroupSelection,getContext(){assert.fail('Warm navigation attempted storage access');}});
+  const detail=new exported.Probe();
+  detail.detailTabIndex=3;detail.groupId=group.id;
+  let applied=null;detail.applyGroup=value=>{applied=value;};detail.loadGroup();
+  assert.equal(applied,group);
+  assert.equal(CollectionGroupSelection.take(3,group.id),null);
+});
 test('readable groups: conversation evidence wins over mentioned people and sentence fragments',()=>{
   const {collectionChatIdentity}=load(base+'CollectionChatIdentity');
   const group=readableChatEvent('group','产品 研发组（23）','接口设计',{entity_mentions:[{type:'person',name:'陈禾',aliases:[]}]});
@@ -3268,6 +3337,8 @@ test('people: form fields are UI builder content, not a regular callback; every 
   const groups=find(page,n=>ts.isCallExpression(n)&&n.expression.getText(page)==='this.FieldGroup').map(n=>n.arguments[0].text);
   assert.deepEqual(groups,[...new Set(load(base+'PersonMemory').PERSON_FIELDS.map(f=>f.group))]);
   const collection=parse('entry/src/main/ets/pages/collection/CollectionPage.ets');
+  const detail=parse('entry/src/main/ets/pages/collection/CollectionGroupDetailPage.ets');
+  assert(find(detail,n=>ts.isCallExpression(n)&&n.expression.getText(detail)==='LazyForEach').length===1);
   const overview=find(collection,n=>ts.isCallExpression(n)&&n.expression.getText(collection)==='this.CollectionOverview');
   assert.equal(overview.length,1);for(let parent=overview[0].parent;parent&&!ts.isMethodDeclaration(parent);parent=parent.parent)assert(!ts.isIfStatement(parent),'Overview/sync must be available in the personal tab too');
 });

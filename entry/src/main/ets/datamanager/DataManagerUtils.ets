@@ -565,6 +565,7 @@ export function atomicizeCandidateFacts(entry: SourceEntry, facts: CandidateFact
     if (dedupText.length > 0 && !seen[dedupText]) {
       seen[dedupText] = true;
       let atomicFact: CandidateFact = {
+        chat_topic: fact.chat_topic,
         summary: summarizeText(fact.summary || fact.normalized_fact),
         normalized_fact: normalizeFreeText(fact.normalized_fact),
         event_date: fact.event_date || entry.source_date,

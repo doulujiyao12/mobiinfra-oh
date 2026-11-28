@@ -963,6 +963,7 @@ export class IndexService {
           failedIds.push(event.event_id);
           return;
         }
+        current.wechat_card = event.wechat_card;
         sourceEvents[current.event_id] = current;
         eventIds.push(current.event_id);
       });
@@ -1638,6 +1639,7 @@ export class IndexService {
 
   private copyEvent(event: IndexedEvent): IndexedEvent {
     let copied: IndexedEvent = {
+      wechat_card: event.wechat_card,
       subjects: event.subjects,
       fact_source: event.fact_source,
       calendar: event.calendar,
@@ -1721,6 +1723,7 @@ export class IndexService {
       }
       let lastSeenDate = isIsoDate(record.last_seen_date) ? record.last_seen_date : eventDate;
       let event: IndexedEvent = {
+        wechat_card: record.wechat_card,
         event_id: eventId,
         source_state_file: relativePath,
         record_id: record.record_id,

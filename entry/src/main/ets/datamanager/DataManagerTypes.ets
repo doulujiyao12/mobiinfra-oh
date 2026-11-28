@@ -156,7 +156,10 @@ export interface SourceEntry {
   source_ref: string;
 }
 
+export interface WechatCollectionCard { standalone?: boolean; contact: string; topic: string; title: string; }
+
 export interface CandidateFact {
+  chat_topic?: string;
   summary: string;
   normalized_fact: string;
   event_date: string;
@@ -170,6 +173,7 @@ export interface CandidateFact {
 }
 
 export interface AggregatedRecord {
+  wechat_card?: WechatCollectionCard;
   // Latest collection only; source_refs keeps the complete provenance.
   chat_context_source_refs?: string[];
   record_id: number;
@@ -262,6 +266,7 @@ export interface MemorySubjectRef { id: string; name: string; relation: string; 
 export interface MemoryFactSource { kind: string; subject_id: string; field: string; authority: string; }
 
 export interface IndexedEvent {
+  wechat_card?: WechatCollectionCard;
   subjects?: MemorySubjectRef[];
   fact_source?: MemoryFactSource;
   chat_context?: ChatEventContext;
@@ -564,6 +569,7 @@ export interface CollectionInsightViewModel {
 }
 
 export interface CollectionViewModel {
+  dateGroups?: CollectionGroupViewModel[];
   title: string;
   countLabel: string;
   lastUpdatedLabel: string;

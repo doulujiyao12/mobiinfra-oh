@@ -6,6 +6,7 @@ import { APP_HEADER_CONTENT_GAP, AppHeader } from '../../components/AppHeader';
 import { promptAction, router } from '@kit.ArkUI';
 import { common } from '@kit.AbilityKit';
 import { RecordingRouteParams } from '../../utils/recording/ClassroomMaterials';
+import { CollectionGroupSelection } from './CollectionGroupSelection';
 import { PersonalInfoSection } from './PersonalInfoSection';
 import { WechatAutoSummarySettings, WechatCollectionForm } from '../../utils/wechat/WechatAutoSummarySettings';
 import {
@@ -78,6 +79,7 @@ export struct CollectionPage {
   @Prop wechatAutoSummaryRunning: boolean = false;
   @Prop wechatAutoSummaryCanStop: boolean = false;
   @Prop wechatAutoSummaryStatus: string = '';
+  @State private byCaptureDate: boolean = false;
   @State private groupPageIndex: number = 0;
   @State private allScenesExpanded: boolean = false;
   @State private scenePreviewCount: number = 3;
@@ -143,8 +145,12 @@ export struct CollectionPage {
     return label === '暂无同步' ? label : '最近同步 ' + label;
   }
 
+  private displayedGroups(): CollectionGroupViewModel[] {
+    return this.byCaptureDate ? (this.currentView().dateGroups || []) : this.currentView().groups;
+  }
+
   private groupCount(): number {
-    return this.currentView().groups.length;
+    return this.displayedGroups().length;
   }
 
   private groupPageCount(): number {
@@ -164,7 +170,7 @@ export struct CollectionPage {
 
   private currentPageGroups(): CollectionGroupViewModel[] {
     let start = this.currentGroupPageIndex() * COLLECTION_GROUPS_PER_PAGE;
-    return this.currentView().groups.slice(start, start + COLLECTION_GROUPS_PER_PAGE);
+    return this.displayedGroups().slice(start, start + COLLECTION_GROUPS_PER_PAGE);
   }
 
   private setGroupPage(index: number): void {
@@ -182,6 +188,7 @@ export struct CollectionPage {
   }
 
   private groupSubtitle(group: CollectionGroupViewModel): string {
+    if (group.id.startsWith('capture-day/')) { return ''; }
     let source = group.source.trim();
     let time = group.time.trim();
     if (source.length === 0) {
@@ -443,7 +450,7 @@ export struct CollectionPage {
         }.width('100%')
         Text(group.title).fontSize(16).fontWeight(FontWeight.Medium).fontColor($r('app.color.ui_text_primary'))
           .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
-        if (group.source || group.time) {
+        if (this.groupSubtitle(group)) {
           Text(this.groupSubtitle(group)).fontSize(12).fontColor($r('app.color.ui_text_secondary'))
             .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
         }
@@ -453,6 +460,9 @@ export struct CollectionPage {
       .accessibilityText([group.title, this.groupSubtitle(group), group.meta].join('，'))
       .onClick((): void => {
         const params: CollectionGroupRouteParams = { tabIndex: this.collectionModule, groupId: group.id };
+        // A tile can retain its render key after sync updates just the underlying card text.
+        const selected = this.displayedGroups().find(item => item.id === group.id);
+        if (selected) { CollectionGroupSelection.prepare(this.collectionModule, selected); }
         router.pushUrl({ url: 'pages/collection/CollectionGroupDetailPage', params: params });
       })
   }
@@ -465,11 +475,20 @@ export struct CollectionPage {
       .accessibilityText(label).onClick((): void => { this.setGroupPage(this.currentGroupPageIndex() + offset); })
   }
 
+  @Builder GroupMode(label: string, byDate: boolean) {
+    Button(label).height(36).fontSize(14).padding({ left: 12, right: 12 })
+      .backgroundColor(byDate === this.byCaptureDate ? $r('app.color.ui_soft_purple') : Color.Transparent)
+      .fontColor(byDate === this.byCaptureDate ? $r('app.color.ui_accent_purple') : $r('app.color.ui_text_secondary'))
+      .accessibilityText(label + (byDate === this.byCaptureDate ? '，已选中' : ''))
+      .onClick((): void => { this.byCaptureDate = byDate; this.groupPageIndex = 0; })
+  }
+
   @Builder RecordsSection() {
     Column({ space: 6 }) {
       Row() {
-        Text('从记录中整理').fontSize(14).fontWeight(FontWeight.Medium)
-          .fontColor($r('app.color.ui_text_secondary')).layoutWeight(1)
+        this.GroupMode('按话题', false)
+        this.GroupMode('按日期', true)
+        Blank()
         if (this.shouldShowGroupPagination()) {
           this.PageArrow(-1, '上一页', $r('sys.symbol.chevron_left'))
           Text(`${this.currentGroupPageIndex() + 1} / ${this.groupPageCount()}`)

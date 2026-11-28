@@ -1,3 +1,4 @@
+import { wechatCollectionCard, wechatTranscriptFacts } from './WechatCollectionPresentation';
 import { JSON as ArkJSON } from '@kit.ArkTS';
 import { DataManagerPaths } from './DataManagerPaths';
 import { DataManagerStorage } from './DataManagerStorage';
@@ -379,7 +380,11 @@ export class ConsolidationService {
     let statePath = this.paths.outputStatePath(group.month, group.fileName);
     let markdownPath = this.paths.outputMarkdownPath(group.month, group.fileName);
     let state = this.readConsolidatedState(statePath);
+    const legacyRefs = new Set<string>();
     if (this.requiresGroupRebuild(group, state)) {
+      state.records.forEach((record: AggregatedRecord): void => {
+        if (!record.wechat_card) { record.source_refs.forEach((ref: string): void => { legacyRefs.add(ref); }); }
+      });
       // A merged record cannot be safely "subtracted" when one source changes.
       // Rebuild only this month/source group from current inputs instead.
       state = { metadata: this.emptyMetadata(group.month, [group.fileName], dedupWindow), records: [] };
@@ -409,12 +414,20 @@ export class ConsolidationService {
     let chatDuplicates = 0;
     for (let entry of pendingEntries) {
       let facts = factsBySource[entry.source_ref] || [];
+      const chat = isExternalChatEntry(entry);
+      const newWechat = chat && !legacyRefs.has(entry.source_ref) &&
+        /wechat|com\.tencent\.mm|微信/i.test(entry.file_name + ' ' + entry.entry_text.slice(0, 80));
+      if (newWechat) {
+        const transcript = wechatTranscriptFacts(entry, facts);
+        totalFacts += transcript.length - facts.length;
+        facts = transcript;
+      }
       for (let fact of facts) {
         processedFacts++;
         let percent = startPercent + Math.round((endPercent - startPercent) * processedFacts / Math.max(1, totalFacts));
         this.emitProgress(progress, '语义去重', `整理 ${group.fileName} (${processedFacts}/${Math.max(1, totalFacts)})`, processedFacts, Math.max(1, totalFacts), percent);
-        let chat = isExternalChatEntry(entry);
-        let chatSelection = chat && chatWindow ? chatWindow.select(fact, entry, entryBatches) : null;
+        const card = newWechat ? wechatCollectionCard(entry, fact) : undefined;
+        let chatSelection = chat && chatWindow ? chatWindow.select(fact, entry, entryBatches, card?.contact) : null;
         let scopedRecords = chatSelection ? chatSelection.candidates : selectRecentScopeRecords(records, fact);
         let exactMatch = chatSelection ? chatSelection.exact : findExactExistingMatch(scopedRecords, fact);
         if (chatSelection) { chatInspected += chatSelection.inspected; }
@@ -470,6 +483,7 @@ export class ConsolidationService {
             decision.merged_summary = ''; decision.merged_fact = ''; decision.merged_tags = [];
           }
           let record = createNewRecord(nextRecordId, fact, decision);
+          if (card) { record.wechat_card = card; }
           if (chat && chatWindow) {
             updateChatContextSources(record, entryBatches);
             chatWindow.remember(record);

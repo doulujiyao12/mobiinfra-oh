@@ -3,6 +3,7 @@ import { APP_HEADER_CONTENT_GAP, APP_HEADER_HEIGHT } from '../../components/AppH
 import { FrostedPage } from '../../components/FrostedPage';
 import { common } from '@kit.AbilityKit';
 import { router } from '@kit.ArkUI';
+import { CollectionGroupSelection } from './CollectionGroupSelection';
 import { DataManagerFacade } from '../../datamanager/DataManagerFacade';
 import {
   CollectionEventViewModel,
@@ -15,13 +16,36 @@ import { MarkdownView } from '../../components/MarkdownView';
 import { AiGeneratedBadge } from '../../components/AiGeneratedBadge';
 import { markdownTitleText } from '../../utils/markdown/MarkdownParser';
 
+class CollectionEventDataSource implements IDataSource {
+  private rows: CollectionEventViewModel[] = [];
+  private listeners: DataChangeListener[] = [];
+
+  setRows(rows: CollectionEventViewModel[]): void {
+    this.rows = rows;
+    this.listeners.forEach((listener: DataChangeListener): void => listener.onDataReloaded());
+  }
+
+  totalCount(): number { return this.rows.length; }
+  getData(index: number): CollectionEventViewModel { return this.rows[index]; }
+
+  registerDataChangeListener(listener: DataChangeListener): void {
+    if (!this.listeners.includes(listener)) { this.listeners.push(listener); }
+  }
+  unregisterDataChangeListener(listener: DataChangeListener): void {
+    const index = this.listeners.indexOf(listener);
+    if (index >= 0) { this.listeners.splice(index, 1); }
+  }
+}
+
 @Entry
 @Component
 struct CollectionGroupDetailPage {
   private pageScroller: Scroller = new Scroller();
   @State title: string = '采集详情';
-  @State events: CollectionEventViewModel[] = [];
-  @State selectedEventId: string = '';
+  private eventSource: CollectionEventDataSource = new CollectionEventDataSource();
+  @State eventCount: number = 0;
+  @State selectedRows: CollectionEventViewModel[] = [];
+  private captureDay: string = '';
   private detailTabIndex: number = 1;
   private groupId: string = '';
 
@@ -44,6 +68,11 @@ struct CollectionGroupDetailPage {
   }
 
   private loadGroup(): void {
+    const snapshot = CollectionGroupSelection.take(this.detailTabIndex, this.groupId);
+    if (snapshot) {
+      this.applyGroup(snapshot);
+      return;
+    }
     let ctx = getContext(this) as common.UIAbilityContext;
     let facade = new DataManagerFacade(ctx.filesDir);
     facade.ensureReady();
@@ -53,12 +82,15 @@ struct CollectionGroupDetailPage {
       return;
     }
     this.title = '采集详情';
-    this.events = [];
+    this.eventCount = 0;
+    this.eventSource.setRows([]);
   }
 
   private applyGroup(group: CollectionGroupViewModel): void {
     this.title = this.readableTitle(group.title, '采集详情');
-    this.events = group.events;
+    this.captureDay = group.id.startsWith('capture-day/') ? group.time : '';
+    this.eventCount = group.events.length;
+    this.eventSource.setRows(group.events);
   }
 
   private readableTitle(text: string, fallback: string): string {
@@ -70,23 +102,11 @@ struct CollectionGroupDetailPage {
   }
 
   private showEventDetail(event: CollectionEventViewModel): void {
-    this.selectedEventId = event.id;
+    this.selectedRows = [event];
   }
 
   private closeEventDetail(): void {
-    this.selectedEventId = '';
-  }
-
-  private selectedEvents(): CollectionEventViewModel[] {
-    if (this.selectedEventId.length === 0) {
-      return [];
-    }
-    for (let event of this.events) {
-      if (event.id === this.selectedEventId) {
-        return [event];
-      }
-    }
-    return [];
+    this.selectedRows = [];
   }
 
   private detailText(event: CollectionEventViewModel): string {
@@ -167,7 +187,8 @@ struct CollectionGroupDetailPage {
         AiGeneratedBadge({ compact: true })
           .margin({ top: 6 })
         Row() {
-          Text(event.time)
+          Text(this.captureDay && this.captureDay !== event.time ?
+            '事件日期 ' + event.time : event.time)
             .fontSize(12)
             .fontColor(AppTheme.text('#7C8494'))
             .layoutWeight(1)
@@ -367,7 +388,7 @@ struct CollectionGroupDetailPage {
   }
 
   @Builder EventDetailPanel() {
-    if (this.selectedEventId.length > 0) {
+    if (this.selectedRows.length > 0) {
       Stack({ alignContent: Alignment.Center }) {
         Column()
           .width('100%')
@@ -377,7 +398,7 @@ struct CollectionGroupDetailPage {
             this.closeEventDetail();
           })
 
-        ForEach(this.selectedEvents(), (event: CollectionEventViewModel) => {
+        ForEach(this.selectedRows, (event: CollectionEventViewModel) => {
           Column() {
             Row() {
               Column() {
@@ -483,7 +504,7 @@ struct CollectionGroupDetailPage {
 
   @Builder PageContent() {
     Column() {
-      if (this.events.length === 0) {
+      if (this.eventCount === 0) {
         Column() {
           Text('暂无已整理记录')
             .fontSize(16)
@@ -502,7 +523,7 @@ struct CollectionGroupDetailPage {
         .borderRadius(16)
       } else {
         List({ space: 0, scroller: this.pageScroller }) {
-          ForEach(this.events, (event: CollectionEventViewModel) => {
+          LazyForEach(this.eventSource, (event: CollectionEventViewModel) => {
             ListItem() {
               this.EventRow(event)
             }
