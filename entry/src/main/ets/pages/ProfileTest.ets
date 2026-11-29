@@ -212,6 +212,7 @@ struct ProfileTest {
     });
     cfg['base_dir'] = modelDir;
     cfg['backend_type'] = 'cpu';
+    cfg['enable_debug'] = true;
     cfg['thread_num'] = preset.threadNum;
     cfg['power'] = preset.power;
     if (preset.llmCpuCoreIds.length > 0) {

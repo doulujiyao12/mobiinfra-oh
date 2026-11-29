@@ -2,6 +2,7 @@ import { AppTheme } from '../utils/AppTheme';
 import { APP_HEADER_CONTENT_GAP, APP_HEADER_HEIGHT } from '../components/AppHeader';
 import { FrostedPage } from '../components/FrostedPage';
 import native from 'libentry.so';
+import { readableInferencePerfLog } from '../utils/InferencePerfLog';
 import { router } from '@kit.ArkUI';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { promptAction } from '@kit.ArkUI';
@@ -71,7 +72,7 @@ struct LogView {
     try {
       if (this.logSource === 0) {
         const text: string = native.getLogs() || '(empty native runtime logs)'
-        this.logs = text
+        this.logs = readableInferencePerfLog(text)
       } else if (this.logSource === 1) {
         const text = AppStorage.get('cloudAgentLogs') as string
         this.logs = text && text.length > 0 ? text : '(empty cloud agent logs)'
