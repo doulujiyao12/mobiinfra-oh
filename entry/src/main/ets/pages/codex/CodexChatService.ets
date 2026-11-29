@@ -72,6 +72,24 @@ export class CodexChatService {
     operation.client.setArtifactChunkBytes(operation.info.artifactChunkBytes || 0);
   }
 
+  private async connectTarget(operation: CodexChatOperation, target: CodexChatTarget): Promise<void> {
+    const run = operation.run;
+    await this.connect(operation);
+    const workspace = operation.info.workspaces?.find((item: CodexWorkspace) => item.id === run.workspaceId);
+    if (workspace === undefined) { throw new Error('电脑端已移除此工作目录，请重新选择'); }
+    run.workspaceName = workspace.name; run.computerName = operation.info.name || run.computerName || 'Codex 电脑';
+    const models = operation.info.models || [];
+    if (!models.length) { throw new Error('电脑端尚未提供可用的 Codex 模型'); }
+    const choice = target.settings;
+    const model = choice ? models.find((item: CodexModel) => (item.model || item.id) === choice.model) :
+      models.find((item: CodexModel) => item.isDefault === true) || models[0];
+    if (!model || (choice?.effort && !model.supportedReasoningEfforts?.some(item => item.reasoningEffort === choice.effort))) {
+      throw new Error('电脑端可用的模型或思考强度已变更，请重新发起委托并选择');
+    }
+    const settings = choice || delegationModelSettings(model);
+    run.model = settings.model; run.effort = settings.effort;
+  }
+
   async execute(request: CodexChatRequest, execution: CodexChatExecution): Promise<CodexChatResult> {
     if (this.sessions.has(execution.sessionId)) { throw new Error('本聊天已有 Codex 委托，请等待或停止后再试'); }
     this.sessions.add(execution.sessionId);
@@ -101,20 +119,25 @@ export class CodexChatService {
         createdAt: Date.now(), updatedAt: Date.now(), artifacts: [], files: [] };
       operation = new CodexChatOperation(run); this.active.set(run.id, operation);
       this.save(operation); execution.onCreated(run);
-      await this.connect(operation);
-      const workspace = operation.info.workspaces?.find((item: CodexWorkspace) => item.id === run.workspaceId);
-      if (workspace === undefined) { throw new Error('电脑端已移除此工作目录，请重新选择'); }
-      run.workspaceName = workspace.name; run.computerName = operation.info.name || run.computerName || 'Codex 电脑';
-      const models = operation.info.models || [];
-      if (!models.length) { throw new Error('电脑端尚未提供可用的 Codex 模型'); }
-      const choice = target.settings;
-      const model = choice ? models.find((item: CodexModel) => (item.model || item.id) === choice.model) :
-        models.find((item: CodexModel) => item.isDefault === true) || models[0];
-      if (!model || (choice?.effort && !model.supportedReasoningEfforts?.some(item => item.reasoningEffort === choice.effort))) {
-        throw new Error('电脑端可用的模型或思考强度已变更，请重新发起委托并选择');
+      try {
+        await this.connectTarget(operation, target);
+      } catch (e) {
+        this.requireCurrent(operation);
+        if (!target.fromDefault || execution.isCancelled() || operation.stopRequested) { throw e as Error; }
+        operation.client.close();
+        run.notice = '默认配置暂不可用，等待重新选择'; this.save(operation);
+        const manual = await execution.selectTarget(request.task, execution.imagePaths.length,
+          (e as Error).message || '无法连接默认电脑');
+        this.requireCurrent(operation);
+        if (!manual || execution.isCancelled() || operation.stopRequested) {
+          run.status = 'cancelled'; run.notice = '已取消委托'; return codexChatResult(run);
+        }
+        run.connectionId = manual.connectionId; run.workspaceId = manual.workspaceId;
+        run.origin = ''; run.computerName = ''; run.workspaceName = '';
+        run.notice = '正在连接所选电脑'; this.save(operation);
+        operation.client = new CodexClient();
+        await this.connectTarget(operation, manual);
       }
-      const settings = choice || delegationModelSettings(model);
-      run.model = settings.model; run.effort = settings.effort;
       this.requireCurrent(operation);
       if (execution.isCancelled() || operation.stopRequested) { run.status = 'cancelled'; this.save(operation); return codexChatResult(run); }
       if (previous !== null) {

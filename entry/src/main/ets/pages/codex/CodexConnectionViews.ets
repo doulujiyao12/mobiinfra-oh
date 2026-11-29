@@ -36,6 +36,9 @@ export struct CodexConnectionsView {
   @Prop connectingOrigin: string = '';
   @Prop loading: boolean = false;
   @Prop busy: boolean = false;
+  @Prop defaultLabel: string = '';
+  onConfigureDefault: () => void = () => {};
+  onClearDefault: () => void = () => {};
   onCreate: () => void = () => {};
   onConnect: (item: CodexSavedConnection) => void = () => {};
   onCancelConnect: () => void = () => {};
@@ -118,6 +121,27 @@ export struct CodexConnectionsView {
               if (index > 0) { Divider().color(AppTheme.border('#E9EBF0')).margin({ left: 60, right: 18 }) }
               this.ConnectionRow(item)
             }, (item: CodexSavedConnection) => item.id)
+            Divider().color(AppTheme.border('#E9EBF0')).margin({ left: 60, right: 18 })
+            Row() {
+              Row({ space: 14 }) {
+                Image($r('app.media.codex_settings')).width(26).height(26).fillColor(AppTheme.text('#5968FF'))
+                Text('默认配置').fontSize(15).fontColor(AppTheme.text('#172033'))
+                Blank()
+                if (this.defaultLabel) {
+                  Text('已设置').fontSize(13).fontColor(AppTheme.text('#747B87'))
+                } else {
+                  Text('›').fontSize(24).fontColor(AppTheme.text('#A0A6B2'))
+                }
+              }.layoutWeight(1).height(52).enabled(!this.busy)
+              .accessibilityGroup(true).accessibilityText('设置默认 Codex 配置 ' + this.defaultLabel)
+              .onClick(() => { this.onConfigureDefault(); })
+              if (this.defaultLabel) {
+                Button('···').width(44).height(44).padding(0).fontSize(24)
+                  .fontColor(AppTheme.text('#747B87')).backgroundColor(Color.Transparent).enabled(!this.busy)
+                  .accessibilityText('管理默认配置')
+                  .bindMenu([{ value: '取消默认配置', action: () => { this.onClearDefault(); } }])
+              }
+            }.width('100%').padding({ left: 18, right: this.defaultLabel ? 6 : 18 })
           }.width('100%').backgroundColor(AppTheme.background('#FFFFFF')).borderRadius(20).clip(true)
         }.width('100%')
       }

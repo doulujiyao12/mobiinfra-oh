@@ -2,7 +2,7 @@ import { CodexTask, CodexItem, CodexArtifact, CodexLocalArtifact, CodexModel } f
 
 export interface CodexChatRequest { task: string; continueRunId: string; }
 export interface CodexDelegationSettings { model: string; effort: string; }
-export interface CodexChatTarget { connectionId: string; workspaceId: string; settings?: CodexDelegationSettings; }
+export interface CodexChatTarget { connectionId: string; workspaceId: string; fromDefault?: boolean; settings?: CodexDelegationSettings; }
 
 export function delegationModelSettings(model: CodexModel): CodexDelegationSettings {
   const effort = model.supportedReasoningEfforts?.some(item => item.reasoningEffort === model.defaultReasoningEffort) ?
@@ -50,7 +50,7 @@ export interface CodexChatResult {
 export interface CodexChatExecution {
   sessionId: string;
   imagePaths: string[];
-  selectTarget: (task: string, imageCount: number) => Promise<CodexChatTarget | null>;
+  selectTarget: (task: string, imageCount: number, fallbackReason?: string) => Promise<CodexChatTarget | null>;
   onCreated: (run: CodexChatRun) => void;
   isCancelled: () => boolean;
   uploadMaterials?: (upload: (name: string, base64: string) => Promise<string>, report: (notice: string) => void) => Promise<string[]>;

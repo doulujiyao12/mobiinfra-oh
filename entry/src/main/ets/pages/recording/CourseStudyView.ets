@@ -156,8 +156,8 @@ export struct CourseStudyView {
       const service = CodexChatService.get(ctx.filesDir);
       const result = await service.execute({ task: task, continueRunId: '' }, {
         sessionId: 'course:' + this.courseId, imagePaths: [],
-        selectTarget: async (): Promise<CodexChatTarget | null> =>
-          await pickCodexChatTarget(this.getUIContext(), description, 0, false, true),
+        selectTarget: async (_task: string, _imageCount: number, fallbackReason: string = ''): Promise<CodexChatTarget | null> =>
+          await pickCodexChatTarget(this.getUIContext(), description, 0, false, true, fallbackReason),
         isCancelled: (): boolean => (!this.alive && !created) || !AiServiceAccess.isAllowed(),
         uploadMaterials: async (upload: (name: string, data: string) => Promise<string>, report: (notice: string) => void): Promise<string[]> =>
           await uploadStudyArchive(ctx.cacheDir, 'course.md', pack.manifest, pack.files, upload, report),

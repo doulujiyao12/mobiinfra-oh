@@ -170,8 +170,8 @@ export struct ClassroomMaterialsView {
       const service = CodexChatService.get(context.filesDir);
       const result = await service.execute({ task: CLASSROOM_TASK, continueRunId: '' }, {
         sessionId: classroomOwner(record.id), imagePaths: [],
-        selectTarget: async (): Promise<CodexChatTarget | null> =>
-          await pickCodexChatTarget(this.getUIContext(), description, 0, false, true),
+        selectTarget: async (_task: string, _imageCount: number, fallbackReason: string = ''): Promise<CodexChatTarget | null> =>
+          await pickCodexChatTarget(this.getUIContext(), description, 0, false, true, fallbackReason),
         isCancelled: (): boolean => (!this.alive && !created) || !AiServiceAccess.isAllowed(),
         uploadMaterials: async (upload: (name: string, data: string) => Promise<string>, report: (notice: string) => void): Promise<string[]> =>
           await uploadClassroomPack(context.cacheDir, this.directory, material, photos, documents, upload, report),

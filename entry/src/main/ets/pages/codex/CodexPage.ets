@@ -7,7 +7,7 @@ import { BusinessError } from '@kit.BasicServicesKit';
 import { router } from '@kit.ArkUI';
 import { scanBarcode, scanCore } from '@kit.ScanKit';
 import { AppTheme } from '../../utils/AppTheme';
-import { setSecretaryTarget } from './CodexChatTargetPicker';
+import { clearDefaultTarget, defaultTargetLabel, configureDefaultTarget, setSecretaryTarget } from './CodexChatTargetPicker';
 import { AppHeader } from '../../components/AppHeader';
 import { FrostedPage } from '../../components/FrostedPage';
 import { CodexMarkdownView } from './CodexMarkdownView';
@@ -47,6 +47,7 @@ export struct CodexPage {
   @State private tokenInput: string = '';
   @State private pairingInput: string = '';
   @State private remember: boolean = true;
+  @State private defaultLabel: string = '';
   @State private savedConnections: CodexSavedConnection[] = [];
   @State private connectionsLoading: boolean = true;
   @State private connectedOrigin: string = '';
@@ -128,7 +129,7 @@ export struct CodexPage {
   private connectionOperation: boolean = false;
   private connectionListRevision: number = 0;
 
-  aboutToAppear(): void { this.restoreConnections(); }
+  aboutToAppear(): void { this.defaultLabel = defaultTargetLabel(); this.restoreConnections(); }
   aboutToDisappear(): void { this.disconnect(); }
 
   private async restoreConnections(): Promise<void> {
@@ -283,6 +284,15 @@ export struct CodexPage {
       }
     }
   }
+  private async configureDelegationDefault(): Promise<void> {
+    if (this.busy) { return; }
+    this.busy = true; this.errorText = '';
+    try {
+      await configureDefaultTarget(this.getUIContext());
+      this.defaultLabel = defaultTargetLabel();
+    } catch (e) { this.errorText = (e as Error).message || '无法读取电脑配置'; }
+    finally { this.busy = false; }
+  }
   private async forgetSavedConnection(item: CodexSavedConnection): Promise<void> {
     if (this.busy) { return; }
     const confirmed = await new Promise<boolean>((resolve) => {
@@ -296,7 +306,8 @@ export struct CodexPage {
     const epoch = this.epoch;
     this.busy = true; this.errorText = '';
     try {
-      await CodexCredentialStore.forget(item.id); await this.restoreConnections();
+      await CodexCredentialStore.forget(item.id); clearDefaultTarget(item.id);
+      this.defaultLabel = defaultTargetLabel(); await this.restoreConnections();
     } catch (e) { if (epoch === this.epoch) { this.errorText = '未能删除安全凭据，请重试'; } }
     finally { if (epoch === this.epoch) { this.busy = false; } }
   }
@@ -1272,6 +1283,9 @@ export struct CodexPage {
             CodexConnectionsView({ connections: this.savedConnections, loading: this.connectionsLoading,
               currentOrigin: this.connected ? this.connectedOrigin : '', currentName: this.serverName, currentStatus: this.linkLabel(),
               connectingOrigin: this.connectingOrigin, busy: this.busy,
+              defaultLabel: this.defaultLabel,
+              onConfigureDefault: () => { this.configureDelegationDefault(); },
+              onClearDefault: () => { clearDefaultTarget(); this.defaultLabel = ''; },
               onCreate: () => { this.openConnectionSetup(); },
               onHelp: (section: CodexHelpSection) => { this.openHelp(section); },
               onConnect: (item: CodexSavedConnection) => { this.openSavedConnection(item); },

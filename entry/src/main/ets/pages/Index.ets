@@ -6227,8 +6227,8 @@ struct Index {
           throw new Error((e as Error).message || 'Codex 资料检查已停止');
         } finally { if (this.codexPreparation === preparation) { this.codexPreparation = null; } }
       },
-      selectTarget: async (task: string, imageCount: number): Promise<CodexChatTarget | null> => {
-        return await pickCodexChatTarget(this.getUIContext(), taskPreview || task, imageCount, secretary);
+      selectTarget: async (task: string, imageCount: number, fallbackReason: string = ''): Promise<CodexChatTarget | null> => {
+        return await pickCodexChatTarget(this.getUIContext(), taskPreview || task, imageCount, secretary, false, fallbackReason);
       },
       isCancelled: (): boolean => this.cloudChatCancelRequested,
       onCreated: (run: CodexChatRun): void => {

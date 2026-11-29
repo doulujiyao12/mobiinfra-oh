@@ -52,7 +52,7 @@ export function createCodexTaskTool(): ChatTool {
   } };
   return {
     name: 'run_codex_task',
-    description: '委托用户已配对电脑上的 Codex 完成编程或文件制作，并等待文本及最终交付文件返回。首次会请用户选择电脑和目录。' +
+    description: '委托用户已配对电脑上的 Codex 完成编程或文件制作，并等待文本及最终交付文件返回。新委托优先使用用户保存的默认配置，需要时由用户选择执行目标。' +
       '需要实际编程、生成/修改PPT、Word、Excel、PDF等文件时调用；也可按用户要求继续本聊天已有的首页 Codex 调研或规划委托，普通问答直接回答。' +
       '把 Codex 当作工具：根据返回结果核对是否完成，需要修改时可继续同一委托；不要机械转述成功。' +
       'disconnected/failed 不代表远端未执行，禁止自动重新创建相同任务，应提示用户在任务卡片同步。' +

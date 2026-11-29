@@ -150,6 +150,28 @@ async function main() {
   assert.equal(calls.filter(c => c.route === '/v1/tasks').length, creates);
   assert.equal(e.store.load(first.runId).artifacts.length, 1);
   assert.equal(result.files.length, 1, 'prior turn deliveries must not attach to a revision');
+  // A failed default may fall back only before the first task creation.
+  for (const scenario of ['valid', 'offline', 'removed workspace', 'removed model', 'dismiss']) {
+    const bridge = backend();
+    const test = env();
+    const automatic = { connectionId: 'pc-a', workspaceId: scenario === 'removed workspace' ? 'old' : 'work',
+      settings: { model: scenario === 'removed model' ? 'old' : 'codex-model', effort: '' }, fromDefault: true };
+    let selections = 0;
+    handler = async (route, body) => {
+      if (route === '/v1/info' && selections === 1 && ['offline', 'dismiss'].includes(scenario)) throw Error('offline');
+      return bridge.call(route, body);
+    };
+    const outcome = await test.service.execute(request, { ...test.execution, selectTarget: async (_task, _count, reason) => {
+      selections++;
+      if (!reason) return automatic;
+      assert.equal(calls.some(call => call.route === '/v1/tasks'), false);
+      return scenario === 'dismiss' ? null : { connectionId: 'pc-b', workspaceId: 'work' };
+    } });
+    assert.equal(selections, scenario === 'valid' ? 1 : 2);
+    assert.equal(outcome.status, scenario === 'dismiss' ? 'cancelled' : 'completed', outcome.error);
+    assert.equal(calls.filter(call => call.route === '/v1/tasks').length, scenario === 'dismiss' ? 0 : 1);
+    if (outcome.ok) assert.equal(test.store.load(outcome.runId).connectionId, scenario === 'valid' ? 'pc-a' : 'pc-b');
+  }
   // Delegation confirms a computer-specific model/effort pair and keeps it for follow-ups.
   const configured = backend(); e = env();
   configured.info.models.push({ id: 'other-id', model: 'other-model', defaultReasoningEffort: 'low',
