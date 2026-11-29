@@ -30,6 +30,11 @@ export interface ChatSessionViewState {
   activeSession: ChatSessionRecord | null;
 }
 
+export interface ChatSessionDeleteResult {
+  state: ChatSessionViewState;
+  deletedIds: string[];
+}
+
 export class ChatSessionController {
   static emptyState(mode: string = CHAT_MODE_CLOUD_AGENT): ChatSessionViewState {
     return {
@@ -246,26 +251,26 @@ export class ChatSessionController {
     return ChatSessionController.createSession(filesDir, state, normalizedMode);
   }
 
-  static deleteSession(filesDir: string, state: ChatSessionViewState, id: string,
-    fallbackMode: string): ChatSessionViewState {
-    if (filesDir.length === 0) {
-      return state;
+  static deleteSessions(filesDir: string, state: ChatSessionViewState, ids: string[]): ChatSessionDeleteResult {
+    let requestedIds = new Set<string>(ids);
+    let targetIds = state.sessions.filter((item: ChatSessionSummary): boolean => requestedIds.has(item.id))
+      .map((item: ChatSessionSummary): string => item.id);
+    let deletedIds = ChatSessionStorage.deleteSessions(filesDir, targetIds);
+    if (deletedIds.length === 0) {
+      return { state, deletedIds };
     }
-    let deleted = ChatSessionStorage.deleteSession(filesDir, id);
-    if (!deleted) {
-      return ChatSessionController.refreshCurrent(filesDir, state);
+    if (state.activeSessionId.length > 0 && !deletedIds.includes(state.activeSessionId)) {
+      return { state: ChatSessionController.stateAfterBackgroundSessionUpdate(filesDir, state), deletedIds };
     }
-    let next = ChatSessionStorage.nextSessionAfterDelete(filesDir, id);
-    if (next === null) {
-      let session = ChatSessionStorage.createSession(filesDir, fallbackMode);
-      return ChatSessionController.stateFromSession(filesDir, session);
+    let remaining = ChatSessionStorage.loadIndex(filesDir);
+    for (let item of remaining) {
+      let next = ChatSessionStorage.loadSession(filesDir, item.id);
+      if (next !== null) {
+        return { state: ChatSessionController.stateFromSession(filesDir, next), deletedIds };
+      }
     }
-    let nextSession = ChatSessionStorage.loadSession(filesDir, next.id);
-    if (nextSession === null) {
-      let session = ChatSessionStorage.createSession(filesDir, fallbackMode);
-      return ChatSessionController.stateFromSession(filesDir, session);
-    }
-    return ChatSessionController.stateFromSession(filesDir, nextSession);
+    let session = ChatSessionStorage.createSession(filesDir, state.mode);
+    return { state: ChatSessionController.stateFromSession(filesDir, session), deletedIds };
   }
 
   static renameSession(filesDir: string, state: ChatSessionViewState, id: string,

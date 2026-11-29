@@ -1,4 +1,5 @@
 import { AppTheme } from '../../utils/AppTheme';
+import { AppLogger } from '../../utils/AppLogger';
 import {
   CHAT_MODE_CLOUD_AGENT,
   CHAT_MODE_LOCAL_INFERENCE,
@@ -9,6 +10,10 @@ import { showToastSafely } from '../../utils/PromptSafe';
 
 @Component
 export struct ChatSessionDrawer {
+  private sessionListScroller: ListScroller = new ListScroller();
+  @State multiSelect: boolean = false;
+  @State selectedSessionIds: string[] = [];
+  @State deletingSessions: boolean = false;
   @State renameOverlayVisible: boolean = false;
   @State renameSessionId: string = '';
   @State renameDraftTitle: string = '';
@@ -16,15 +21,73 @@ export struct ChatSessionDrawer {
   @State actionMenuSessionId: string = '';
   @State actionMenuSessionTitle: string = '';
   @State actionMenuSessionPinned: boolean = false;
-  @Prop sessions: ChatSessionSummary[] = [];
+  @Prop @Watch('pruneSelection') sessions: ChatSessionSummary[] = [];
   @Prop activeSessionId: string = '';
   @Prop restoringLocalSession: boolean = false;
   onClose: () => void = () => {};
   onCreateSession: (mode: string) => void = () => {};
   onSelectSession: (id: string) => Promise<void> = async () => {};
-  onDeleteSession: (id: string) => Promise<void> = async () => {};
+  onDeleteSessions: (ids: string[]) => Promise<string[]> = async () => [];
   onRenameSession: (id: string, title: string) => Promise<boolean> = async () => false;
   onToggleSessionPinned: (id: string) => Promise<void> = async () => {};
+
+  private closeSessionSwipeActions(): void {
+    try {
+      this.sessionListScroller.closeAllSwipeActions();
+    } catch (e) {
+      // 列表解绑时收起侧滑可能失败，实际的会话操作仍可继续。
+      AppLogger.warnCause('ChatSessionDrawer', 'close swipe actions failed', e as Error);
+    }
+  }
+
+  private pruneSelection(): void {
+    if (this.selectedSessionIds.length === 0) {
+      return;
+    }
+    let sessionIds = new Set<string>(this.sessions.map((session: ChatSessionSummary): string => session.id));
+    this.selectedSessionIds = this.selectedSessionIds.filter((id: string): boolean => sessionIds.has(id));
+  }
+
+  private toggleMultiSelect(): void {
+    if (this.deletingSessions) {
+      return;
+    }
+    this.closeSessionSwipeActions();
+    this.selectedSessionIds = [];
+    this.multiSelect = !this.multiSelect;
+  }
+
+  private setSessionSelected(id: string, selected: boolean): void {
+    if (this.deletingSessions || this.selectedSessionIds.includes(id) === selected) {
+      return;
+    }
+    this.selectedSessionIds = selected ? this.selectedSessionIds.concat([id]) :
+      this.selectedSessionIds.filter((selectedId: string): boolean => selectedId !== id);
+  }
+
+  private toggleSelectAll(): void {
+    this.selectedSessionIds = this.selectedSessionIds.length === this.sessions.length ? [] :
+      this.sessions.map((session: ChatSessionSummary): string => session.id);
+  }
+
+  private async deleteSessions(ids: string[]): Promise<void> {
+    if (this.deletingSessions || ids.length === 0) {
+      return;
+    }
+    this.deletingSessions = true;
+    this.closeSessionSwipeActions();
+    try {
+      let deletedIds = new Set<string>(await this.onDeleteSessions(ids));
+      if (this.multiSelect && deletedIds.size > 0) {
+        this.selectedSessionIds = this.selectedSessionIds.filter((id: string): boolean => !deletedIds.has(id));
+        if (this.selectedSessionIds.length === 0) {
+          this.multiSelect = false;
+        }
+      }
+    } finally {
+      this.deletingSessions = false;
+    }
+  }
 
   private renameMaxLength(): number {
     return 40;
@@ -77,6 +140,10 @@ export struct ChatSessionDrawer {
   }
 
   private openSessionActionMenu(session: ChatSessionSummary): void {
+    if (this.multiSelect || this.deletingSessions) {
+      return;
+    }
+    this.closeSessionSwipeActions();
     // 长按菜单只承载管理操作；普通点击仍由卡片 onClick 负责切换会话。
     this.actionMenuSessionId = session.id;
     this.actionMenuSessionTitle = session.title;
@@ -107,7 +174,7 @@ export struct ChatSessionDrawer {
   private async deleteActionMenuSession(): Promise<void> {
     let sessionId = this.actionMenuSessionId;
     this.closeSessionActionMenu();
-    await this.onDeleteSession(sessionId);
+    await this.deleteSessions([sessionId]);
   }
 
   @Builder NewSessionButton(mode: string) {
@@ -128,6 +195,16 @@ export struct ChatSessionDrawer {
 
   @Builder SessionItem(session: ChatSessionSummary) {
     Row() {
+      if (this.multiSelect) {
+        Checkbox({ name: session.id })
+          .select(this.selectedSessionIds.includes(session.id))
+          .selectedColor(AppTheme.filledBackground('#5968FF'))
+          .width(20)
+          .height(20)
+          .margin({ left: 0, right: 10 })
+          .accessibilityText(session.title)
+          .onChange((selected: boolean) => { this.setSessionSelected(session.id, selected); })
+      }
       Column() {
         Row() {
           Text(session.mode === CHAT_MODE_LOCAL_INFERENCE ? '本' : '云')
@@ -178,23 +255,60 @@ export struct ChatSessionDrawer {
           .margin({ top: 6 })
       }
       .layoutWeight(1)
+      .onClick(async () => {
+        if (this.multiSelect) {
+          this.setSessionSelected(session.id, !this.selectedSessionIds.includes(session.id));
+        } else {
+          await this.onSelectSession(session.id);
+        }
+      })
     }
     .width('100%')
     .padding(12)
     .backgroundColor(AppTheme.background(this.activeSessionId === session.id ? '#EEF2FF' : Color.White))
     .borderRadius(16)
     .border({ width: 1, color: AppTheme.border(this.activeSessionId === session.id ? '#C7D2FE' : '#EDF0F5') })
-    .margin({ bottom: 10 })
-    .onClick(async () => {
-      await this.onSelectSession(session.id);
-    })
-    .gesture(LongPressGesture({ fingers: 1, repeat: false, duration: 500 }).onAction(() => {
-      this.openSessionActionMenu(session);
-    }))
+  }
+
+  @Builder private SwipeActionButton(icon: Resource, label: string, color: string, action: () => void) {
+    Button({ type: ButtonType.Normal }) {
+      Column({ space: 4 }) {
+        Image(icon).width(19).height(19).draggable(false)
+        Text(label).fontSize(11).fontColor(Color.White).maxLines(1)
+      }
+      .justifyContent(FlexAlign.Center)
+    }
+    .width(54)
+    .height(60)
+    .padding(0)
+    .borderRadius(12)
+    .backgroundColor(AppTheme.filledBackground(color))
+    .accessibilityText(label + '会话')
+    .onClick(action)
+  }
+
+  @Builder private SwipeActions(session: ChatSessionSummary) {
+    Row({ space: 5 }) {
+      this.SwipeActionButton($r('app.media.recording_rename'), '重命名', '#5260ED', () => {
+        this.closeSessionSwipeActions();
+        this.openRenameOverlayByValue(session.id, session.title);
+      })
+      this.SwipeActionButton($r('app.media.chat_session_pin'), session.pinned === true ? '取消置顶' : '置顶',
+        '#425575', () => {
+          this.closeSessionSwipeActions();
+          this.onToggleSessionPinned(session.id);
+        })
+      this.SwipeActionButton($r('app.media.recording_delete'), '删除', '#D93645', () => {
+        this.deleteSessions([session.id]);
+      })
+    }
+    .height(60)
+    .padding({ left: 8 })
+    .enabled(!this.deletingSessions)
   }
 
   @Builder SessionSection(mode: string) {
-    Column() {
+    ListItem() {
       Row() {
         Text(chatModeLabel(mode))
           .fontSize(13)
@@ -211,24 +325,64 @@ export struct ChatSessionDrawer {
       }
       .width('100%')
       .alignItems(VerticalAlign.Center)
-      .margin({ bottom: 10 })
-
-      ForEach(this.sessions, (session: ChatSessionSummary) => {
-        if (session.mode === mode) {
-          this.SessionItem(session)
+      .padding({ top: 12 })
+    }
+    ForEach(this.sessions.filter((session: ChatSessionSummary): boolean => session.mode === mode),
+      (session: ChatSessionSummary) => {
+        if (this.multiSelect) {
+          ListItem() {
+            this.SessionItem(session)
+          }
+          .enabled(!this.deletingSessions)
+        } else {
+          ListItem() {
+            this.SessionItem(session)
+          }
+          .enabled(!this.deletingSessions)
+          .gesture(LongPressGesture({ duration: 500 }).onAction(() => {
+            this.openSessionActionMenu(session);
+          }))
+          .swipeAction({ end: { builder: (): void => { this.SwipeActions(session); } },
+            edgeEffect: SwipeEdgeEffect.Spring })
         }
-      }, (session: ChatSessionSummary) => chatSessionRenderKey(session))
+      }, (session: ChatSessionSummary): string => chatSessionRenderKey(session))
 
-      if (this.sessionCount(mode) === 0) {
+    if (this.sessionCount(mode) === 0) {
+      ListItem() {
         Text('暂无' + chatModeLabel(mode) + '会话')
           .fontSize(12)
           .fontColor(AppTheme.text('#9CA3AF'))
           .width('100%')
-          .padding({ left: 12, right: 12, top: 10, bottom: 16 })
+          .padding({ left: 12, right: 12, bottom: 10 })
       }
     }
+  }
+
+  @Builder private SelectionBar() {
+    Row({ space: 8 }) {
+      Button(this.selectedSessionIds.length === this.sessions.length && this.sessions.length > 0 ? '取消全选' : '全选')
+        .height(36)
+        .fontSize(13)
+        .padding({ left: 10, right: 10 })
+        .fontColor(AppTheme.text('#5968FF'))
+        .backgroundColor(AppTheme.background('#EEF2FF'))
+        .enabled(this.sessions.length > 0 && !this.deletingSessions)
+        .onClick(() => { this.toggleSelectAll(); })
+      Text('已选 ' + this.selectedSessionIds.length + ' 项')
+        .fontSize(13)
+        .fontColor(AppTheme.text('#4B5563'))
+        .maxLines(1)
+        .layoutWeight(1)
+      Button('删除')
+        .height(36)
+        .fontSize(13)
+        .fontColor(Color.White)
+        .backgroundColor(AppTheme.filledBackground('#D93645'))
+        .enabled(this.selectedSessionIds.length > 0 && !this.deletingSessions)
+        .onClick(async () => { await this.deleteSessions(this.selectedSessionIds.slice()); })
+    }
     .width('100%')
-    .margin({ top: 18 })
+    .padding({ top: 10 })
   }
 
   @Builder SessionActionMenuOverlay() {
@@ -376,7 +530,8 @@ export struct ChatSessionDrawer {
               .fontSize(22)
               .fontWeight(FontWeight.Bold)
               .fontColor(AppTheme.text('#111827'))
-            Text(this.restoringLocalSession ? '正在恢复本地上下文' : '选择会话后由上层恢复上下文')
+            Text(this.restoringLocalSession ? '正在恢复本地上下文' :
+              this.multiSelect ? '选择要删除的会话' : '选择会话继续聊天')
               .fontSize(12)
               .fontColor(AppTheme.text(this.restoringLocalSession ? '#5968FF' : '#6B7280'))
               .margin({ top: 4 })
@@ -386,6 +541,17 @@ export struct ChatSessionDrawer {
           .alignItems(HorizontalAlign.Start)
           .layoutWeight(1)
 
+          if (this.sessions.length > 0 || this.multiSelect) {
+            Button(this.multiSelect ? '取消' : '多选')
+              .fontSize(13)
+              .height(36)
+              .padding({ left: 10, right: 10 })
+              .fontColor(AppTheme.text('#5968FF'))
+              .backgroundColor(AppTheme.background('#EEF2FF'))
+              .margin({ right: 8 })
+              .enabled(!this.deletingSessions)
+              .onClick(() => { this.toggleMultiSelect(); })
+          }
           Text('×')
             .fontSize(24)
             .fontColor(AppTheme.text('#4B5563'))
@@ -401,25 +567,27 @@ export struct ChatSessionDrawer {
         .width('100%')
         .alignItems(VerticalAlign.Center)
 
-        Flex({ wrap: FlexWrap.Wrap }) {
-          this.NewSessionButton(CHAT_MODE_CLOUD_AGENT)
-          this.NewSessionButton(CHAT_MODE_LOCAL_INFERENCE)
-        }
-        .width('100%')
-        .margin({ top: 18 })
-
-        Scroll() {
-          Column() {
-            this.SessionSection(CHAT_MODE_CLOUD_AGENT)
-            this.SessionSection(CHAT_MODE_LOCAL_INFERENCE)
-            Blank()
-              .height(28)
+        if (!this.multiSelect) {
+          Flex({ wrap: FlexWrap.Wrap }) {
+            this.NewSessionButton(CHAT_MODE_CLOUD_AGENT)
+            this.NewSessionButton(CHAT_MODE_LOCAL_INFERENCE)
           }
           .width('100%')
+          .margin({ top: 18 })
+          .enabled(!this.deletingSessions)
+        }
+
+        List({ scroller: this.sessionListScroller, space: 10 }) {
+          this.SessionSection(CHAT_MODE_CLOUD_AGENT)
+          this.SessionSection(CHAT_MODE_LOCAL_INFERENCE)
         }
         .layoutWeight(1)
         .width('100%')
+        .scrollBar(BarState.Off)
         .margin({ top: 4 })
+        if (this.multiSelect) {
+          this.SelectionBar()
+        }
       }
       .width('100%')
       .height('100%')
@@ -428,7 +596,8 @@ export struct ChatSessionDrawer {
       this.SessionActionMenuOverlay()
       this.RenameOverlay()
     }
-    .width(320)
+    .width('90%')
+    .constraintSize({ maxWidth: 320 })
     .height('100%')
     .backgroundColor(AppTheme.background('#FFFFFF'))
     .shadow({ radius: 20, color: AppTheme.shadow('#26000000'), offsetX: 5, offsetY: 0 })

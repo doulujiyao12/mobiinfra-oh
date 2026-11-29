@@ -4,6 +4,7 @@ import { MemoryChangeJournal } from '../datamanager/MemoryChangeJournal';
 import { normalizeMemorySupplement } from './MemorySupplement';
 import { parseJsonCompat, stringifyJsonCompat } from './JsonCompat';
 import { decodeUtf8Compat, encodeUtf8Compat } from './TextEncodingCompat';
+import { AppLogger } from './AppLogger';
 import {
   CHAT_MESSAGE_KIND_CHAT,
   ChatAssistantThinkingParts,
@@ -319,24 +320,35 @@ export class ChatSessionStorage {
   }
 
   static deleteSession(filesDir: string, sessionId: string): boolean {
-    new MemoryChangeJournal(filesDir, new DataManagerStorage()).mark('chat', sessionId);
-    ChatSessionStorage.ensureWorkspace(filesDir);
-    let path = ChatSessionStorage.sessionPath(filesDir, sessionId);
-    if (ChatSessionStorage.pathExists(path)) {
-      try {
-        fs.unlinkSync(path);
-      } catch (e) {
-        return false;
-      }
-    }
-    ChatSessionStorage.deleteSessionAssetsDir(filesDir, sessionId);
-    ChatSessionStorage.removeFromIndex(filesDir, sessionId);
-    return true;
+    return ChatSessionStorage.deleteSessions(filesDir, [sessionId]).length > 0;
   }
 
-  static nextSessionAfterDelete(filesDir: string, deletedId: string): ChatSessionSummary | null {
-    let sessions = ChatSessionStorage.loadIndex(filesDir).filter((item: ChatSessionSummary) => item.id !== deletedId);
-    return sessions.length > 0 ? sessions[0] : null;
+  static deleteSessions(filesDir: string, sessionIds: string[]): string[] {
+    if (filesDir.length === 0 || sessionIds.length === 0) {
+      return [];
+    }
+    ChatSessionStorage.ensureWorkspace(filesDir);
+    let journal = new MemoryChangeJournal(filesDir, new DataManagerStorage());
+    let deletedIds = new Set<string>();
+    for (let sessionId of Array.from(new Set<string>(sessionIds))) {
+      try {
+        journal.mark('chat', sessionId);
+        let path = ChatSessionStorage.sessionPath(filesDir, sessionId);
+        if (ChatSessionStorage.pathExists(path)) {
+          fs.unlinkSync(path);
+        }
+        ChatSessionStorage.deleteSessionAssetsDir(filesDir, sessionId);
+        deletedIds.add(sessionId);
+      } catch (e) {
+        AppLogger.warnCause('ChatSessionStorage', 'delete session failed', e as Error);
+      }
+    }
+    if (deletedIds.size > 0) {
+      let remaining = ChatSessionStorage.loadIndex(filesDir)
+        .filter((item: ChatSessionSummary): boolean => !deletedIds.has(item.id));
+      ChatSessionStorage.saveIndex(filesDir, remaining);
+    }
+    return Array.from(deletedIds);
   }
 
   private static normalizeMessages(messages: ChatMessage[]): ChatMessage[] {

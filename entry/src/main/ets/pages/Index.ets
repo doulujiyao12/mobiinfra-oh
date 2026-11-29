@@ -1651,21 +1651,21 @@ struct Index {
     }
   }
 
-  private async confirmDeleteChatSession(session: ChatSessionSummary): Promise<boolean> {
-    return new Promise<boolean>((resolve) => {
-      promptAction.showDialog({
-        title: '删除会话',
-        message: '将删除“' + session.title + '”及其对应文件，此操作不可恢复。',
+  private async confirmDeleteChatSessions(sessions: ChatSessionSummary[]): Promise<boolean> {
+    try {
+      let result = await promptAction.showDialog({
+        title: sessions.length === 1 ? '删除会话' : '批量删除会话',
+        message: sessions.length === 1 ? '将删除“' + sessions[0].title + '”及其对应文件，此操作不可恢复。' :
+          '将删除选中的 ' + sessions.length + ' 个会话及其对应文件，此操作不可恢复。',
         buttons: [
           { text: '取消', color: AppTheme.dialogText('#666666') },
           { text: '删除', color: AppTheme.dialogText('#FF4D4F') }
         ]
-      }).then((data: promptAction.ShowDialogSuccessResponse) => {
-        resolve(data.index === 1);
-      }).catch(() => {
-        resolve(false);
       });
-    });
+      return result.index === 1;
+    } catch (e) {
+      return false;
+    }
   }
 
   private chatSessionExistsInState(state: ChatSessionViewState, sessionId: string): boolean {
@@ -1677,34 +1677,40 @@ struct Index {
     return false;
   }
 
-  private async deleteChatSession(sessionId: string): Promise<void> {
+  private async deleteChatSessions(sessionIds: string[]): Promise<string[]> {
     if (this.blockChatSessionMutationIfBusy('删除会话')) {
-      return;
+      return [];
     }
-    let target: ChatSessionSummary | null = null;
-    for (let i = 0; i < this.chatSessions.length; i++) {
-      if (this.chatSessions[i].id === sessionId) {
-        target = this.chatSessions[i];
-        break;
+    let requestedIds = new Set<string>(sessionIds);
+    let targets = this.chatSessions.filter((item: ChatSessionSummary): boolean => requestedIds.has(item.id));
+    if (targets.length === 0 || !await this.confirmDeleteChatSessions(targets) ||
+      this.blockChatSessionMutationIfBusy('删除会话')) {
+      return [];
+    }
+    let previousState = this.currentChatSessionViewState();
+    try {
+      let ids = targets.map((item: ChatSessionSummary): string => item.id);
+      let result = ChatSessionController.deleteSessions(this.filesDir, previousState, ids);
+      let state = result.state;
+      this.applyChatSessionViewState(state);
+      if (state.activeSession !== null && state.activeSessionId !== previousState.activeSessionId &&
+        state.activeSession.mode === CHAT_MODE_LOCAL_INFERENCE) {
+        await this.restoreLocalChatContext(state.activeSession);
       }
-    }
-    if (target !== null) {
-      let confirmed = await this.confirmDeleteChatSession(target);
-      if (!confirmed) {
-        return;
+      let count = result.deletedIds.length;
+      if (count === 0) {
+        showToastSafely('删除会话失败', 1500);
+      } else if (count < targets.length) {
+        showToastSafely('已删除 ' + count + ' 个会话，' + (targets.length - count) + ' 个删除失败', 1800);
+      } else {
+        showToastSafely(count === 1 ? '会话已删除' : '已删除 ' + count + ' 个会话', 1500);
       }
-    }
-    let state = ChatSessionController.deleteSession(this.filesDir, this.currentChatSessionViewState(), sessionId,
-      this.chatMode);
-    this.applyChatSessionViewState(state);
-    if (this.chatSessionExistsInState(state, sessionId)) {
+      return result.deletedIds;
+    } catch (e) {
+      AppLogger.warnCause('ChatSession', 'delete sessions failed', e as Error);
       showToastSafely('删除会话失败', 1500);
-      return;
+      return [];
     }
-    if (state.activeSession !== null && state.activeSession.mode === CHAT_MODE_LOCAL_INFERENCE) {
-      await this.restoreLocalChatContext(state.activeSession);
-    }
-    showToastSafely('会话已删除', 1500);
   }
 
   private normalizeChatSessionRenameTitle(title: string): string {
@@ -8493,7 +8499,7 @@ struct Index {
         onCloseSessionDrawer: () => { this.chatSessionDrawerOpen = false; },
         onCreateSession: (mode: string) => { this.createChatSession(mode); },
         onSelectSession: async (id: string) => { await this.selectChatSession(id); },
-        onDeleteSession: async (id: string) => { await this.deleteChatSession(id); },
+        onDeleteSessions: async (ids: string[]) => { return await this.deleteChatSessions(ids); },
         onRenameSession: async (id: string, title: string) => {
           return await this.renameChatSession(id, title);
         },

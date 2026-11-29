@@ -79,7 +79,7 @@ export struct ChatPage {
   onCloseSessionDrawer: () => void = () => {};
   onCreateSession: (mode: string) => void = () => {};
   onSelectSession: (id: string) => Promise<void> = async () => {};
-  onDeleteSession: (id: string) => Promise<void> = async () => {};
+  onDeleteSessions: (ids: string[]) => Promise<string[]> = async () => [];
   onRenameSession: (id: string, title: string) => Promise<boolean> = async () => false;
   onToggleSessionPinned: (id: string) => Promise<void> = async () => {};
   onToggleTaskTrace: (id: string) => void = () => {};
@@ -991,7 +991,7 @@ export struct ChatPage {
             onClose: () => { this.onCloseSessionDrawer(); },
             onCreateSession: (mode: string) => { this.onCreateSession(mode); },
             onSelectSession: async (id: string) => { await this.onSelectSession(id); },
-            onDeleteSession: async (id: string) => { await this.onDeleteSession(id); },
+            onDeleteSessions: async (ids: string[]) => { return await this.onDeleteSessions(ids); },
             onRenameSession: async (id: string, title: string) => {
               return await this.onRenameSession(id, title);
             },

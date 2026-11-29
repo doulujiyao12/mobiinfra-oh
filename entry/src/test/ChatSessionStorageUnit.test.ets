@@ -5,6 +5,7 @@ import {
   CHAT_MESSAGE_KIND_TASK_RESULT,
   CHAT_MESSAGE_KIND_TASK_TRACE,
   CHAT_MODE_CLOUD_AGENT,
+  CHAT_MODE_LOCAL_INFERENCE,
   ChatMessage,
   ChatSessionSummary,
   buildCloudContextMessages,
@@ -660,6 +661,79 @@ export default function chatSessionStorageUnitTest() {
       expect(index[0].id).assertEqual(second.id);
 
       cleanupPath(root);
+    });
+
+    it('batchDeleteKeepsActiveSessionAndRetainsFailedTargets', 0, () => {
+      let root = nextTestRoot('batch-delete-background');
+      prepareTestRoot(root);
+      try {
+        let active = ChatSessionStorage.createSession(root, CHAT_MODE_CLOUD_AGENT, 1000);
+        let local = ChatSessionStorage.createSession(root, CHAT_MODE_LOCAL_INFERENCE, 2000);
+        let cloud = ChatSessionStorage.createSession(root, CHAT_MODE_CLOUD_AGENT, 3000);
+        let blocked = ChatSessionStorage.createSession(root, CHAT_MODE_CLOUD_AGENT, 4000);
+        let blockedPath = ChatSessionStorage.sessionPath(root, blocked.id);
+        fs.unlinkSync(blockedPath);
+        fs.mkdirSync(blockedPath);
+        ChatSessionStorage.ensureSessionAssetsDir(root, local.id);
+        let asset = ChatSessionStorage.sessionAssetPath(root, local.id, 'image.jpg');
+        ChatSessionStorage.writeText(asset, 'fake-image');
+        let state = ChatSessionController.selectSession(root, ChatSessionController.emptyState(), active.id);
+
+        let result = ChatSessionController.deleteSessions(root, state, [local.id, blocked.id, cloud.id, local.id]);
+
+        expect(result.deletedIds.length).assertEqual(2);
+        expect(result.deletedIds.includes(local.id)).assertTrue();
+        expect(result.deletedIds.includes(cloud.id)).assertTrue();
+        expect(result.state.activeSessionId).assertEqual(active.id);
+        expect(result.state.sessions.length).assertEqual(2);
+        expect(findSummaryById(result.state.sessions, blocked.id) !== null).assertTrue();
+        expect(ChatSessionStorage.sessionExists(root, local.id)).assertFalse();
+        expect(ChatSessionStorage.sessionExists(root, cloud.id)).assertFalse();
+        expect(ChatSessionStorage.pathExists(asset)).assertFalse();
+      } finally {
+        cleanupPath(root);
+      }
+    });
+
+    it('batchDeleteSelectsSurvivingSessionAfterDeletingActive', 0, () => {
+      let root = nextTestRoot('batch-delete-active');
+      prepareTestRoot(root);
+      try {
+        let active = ChatSessionStorage.createSession(root, CHAT_MODE_CLOUD_AGENT, 1000);
+        let other = ChatSessionStorage.createSession(root, CHAT_MODE_CLOUD_AGENT, 2000);
+        let survivor = ChatSessionStorage.createSession(root, CHAT_MODE_LOCAL_INFERENCE, 3000);
+        let state = ChatSessionController.selectSession(root, ChatSessionController.emptyState(), active.id);
+
+        let result = ChatSessionController.deleteSessions(root, state, [active.id, other.id]);
+
+        expect(result.deletedIds.length).assertEqual(2);
+        expect(result.state.activeSessionId).assertEqual(survivor.id);
+        expect(result.state.mode).assertEqual(CHAT_MODE_LOCAL_INFERENCE);
+        expect(result.state.sessions.length).assertEqual(1);
+      } finally {
+        cleanupPath(root);
+      }
+    });
+
+    it('batchDeleteAllCreatesOneEmptySessionInCurrentMode', 0, () => {
+      let root = nextTestRoot('batch-delete-all');
+      prepareTestRoot(root);
+      try {
+        let active = ChatSessionStorage.createSession(root, CHAT_MODE_LOCAL_INFERENCE, 1000);
+        let other = ChatSessionStorage.createSession(root, CHAT_MODE_CLOUD_AGENT, 2000);
+        let state = ChatSessionController.selectSession(root, ChatSessionController.emptyState(), active.id);
+
+        let result = ChatSessionController.deleteSessions(root, state, [active.id, other.id]);
+
+        expect(result.deletedIds.length).assertEqual(2);
+        expect(result.state.sessions.length).assertEqual(1);
+        expect(result.state.sessions[0].id).assertEqual(result.state.activeSessionId);
+        expect(result.state.activeMessages.length).assertEqual(0);
+        expect(result.state.mode).assertEqual(CHAT_MODE_LOCAL_INFERENCE);
+        expect(ChatSessionStorage.sessionExists(root, active.id)).assertFalse();
+      } finally {
+        cleanupPath(root);
+      }
     });
 
     it('toggleTaskTracePersistsCollapsedState', 0, () => {
