@@ -32,6 +32,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--nm', required=True, type=Path)
     parser.add_argument('--mnn', type=Path, default=Path('entry/libs/arm64-v8a/libMNN.so'))
+    parser.add_argument('--sdk', type=Path, default=Path('entry/libs/arm64-v8a/libmobi_inference.so'))
     parser.add_argument('--entry', type=Path, required=True)
     parser.add_argument('--baseline', type=Path)
     parser.add_argument('--write-baseline', type=Path)
@@ -43,7 +44,15 @@ def main():
         args.write_baseline.write_text(json.dumps(sorted(api), indent=2) + '\n', encoding='utf-8')
         print('Saved MNN public API baseline:', len(api), 'symbols')
     failures = 0
-    for label, symbols, check_locale in [('libMNN.so', mnn, True), ('libentry.so', entry, False)]:
+    sdk = exports(args.nm, args.sdk)
+    header = Path(__file__).resolve().parents[1] / 'entry/src/main/cpp/inference_sdk/include/mobi_inference.h'
+    public_sdk = set(re.findall(r'MOBI_API [^;\n]*?\b(mobi_\w+)\(', header.read_text(encoding='utf-8')))
+    if not public_sdk or sdk != public_sdk:
+        print('Unexpected SDK exports:', sorted(sdk - public_sdk))
+        print('Missing SDK exports:', sorted(public_sdk - sdk))
+        failures += 1
+    for label, symbols, check_locale in [('libMNN.so', mnn, True), ('libentry.so', entry, False),
+                                         ('libmobi_inference.so', sdk, True)]:
         leaked = runtime_symbols(symbols, check_locale)
         print(label, 'runtime exports:', len(leaked))
         for name in leaked[:8]:

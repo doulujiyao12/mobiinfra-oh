@@ -1,0 +1,15 @@
+{
+  "version": "1.0.1",
+  "abi": 1,
+  "arch": "arm64-v8a",
+  "files": {
+    "include/mobi_inference.h": "a2c2fdf4e49a2cb6fc0eb04c3a496e8746d47fbf9daa877bf9b3de2a48a93443",
+    "lib/arm64-v8a/libMNN.so": "389d8a84a169b5d8b1f87421de68bbf2eb2373ebe2386075b9be2f9334325907",
+    "lib/arm64-v8a/libhiai.so": "64b9216b5a30e2c3144822c649f1bbcf21265b66b8591efa2fcd8824594b4138",
+    "lib/arm64-v8a/libhiai_ir.so": "cc2644fb6d765107759f7ecc7f94e1ede7f09b36265c8766160025201762514d",
+    "lib/arm64-v8a/libhiai_ir_build.so": "d888980ea6bbfa6c3cc8952cd2d6909d236861c1c9cb6aa9bace8fbafdb194ac",
+    "lib/arm64-v8a/libhiai_ir_build_aipp.so": "247de3223de3b7e2a6d0e15dc304debd65b5d48dd1ed2ba61418f39dc771e9ca",
+    "lib/arm64-v8a/libmobi_inference.so": "b804cb2991a4bb46c95e3b2c52573d0ddd4de285f94d6e4369e7bb0caf821ff1"
+  },
+  "archive_sha256": "a7a76cea7c15850d2c44d17146297c37b4a8605d915845c8ab5ec6a63f94b942"
+}
