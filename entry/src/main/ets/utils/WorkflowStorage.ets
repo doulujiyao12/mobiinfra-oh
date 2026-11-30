@@ -1471,7 +1471,7 @@ export class WorkflowStorage {
   static defaultWeiboWorkflow(): string {
     return WorkflowStorage.basicGuiWorkflow('查看微博热搜中排名第一的新闻。', [
       WorkflowStorage.openAppStep('微博'),
-      WorkflowStorage.guiTaskStep(2, '点击底部的发现按钮，点击更多微博文字即可'),
+      WorkflowStorage.guiTaskStep(2, '点击App底部的发现图标，再点击“更多热搜”的文字按钮。'),
       WorkflowStorage.guiTaskStep(3, '查看第一条微博热搜，注意不是置顶的那条微博热搜，而是左侧数字是1的那条微博热搜'),
       WorkflowStorage.screenshotStep(4, 'vlm_input.jpg'),
       WorkflowStorage.summaryToolStep(5, '${steps.4.output.image_b64}', '帮我总结当前界面上新闻的内容。')

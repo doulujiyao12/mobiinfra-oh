@@ -20,7 +20,7 @@
                   {
                       "id":  2,
                       "type":  "gui_task",
-                      "task_description":  "点击底部的发现按钮，点击更多微博文字即可",
+                      "task_description":  "点击App底部的发现图标，再点击“更多热搜”的文字按钮。",
                       "on_error":  "stop"
                   },
                   {
