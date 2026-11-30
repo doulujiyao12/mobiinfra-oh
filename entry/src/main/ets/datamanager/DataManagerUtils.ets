@@ -341,6 +341,7 @@ function appDisplayNameFromPackage(packageName: string): string {
   mappings['comtaobaotaobao'] = '淘宝';
   mappings['comtencentvideohm'] = '腾讯视频';
   mappings['tvdanmakubili'] = '哔哩哔哩';
+  mappings['yylxdanmakubili'] = '哔哩哔哩';
   mappings['comxinginxhshos'] = '小红书';
   mappings['comxinginxhs_hos'] = '小红书';
   mappings['comautonaviminimap'] = '高德地图';
@@ -822,7 +823,7 @@ export function deriveRuleKeywords(event: IndexedEvent): string[] {
   return deriveKeywordsFromText(text);
 }
 
-function deriveKeywordsFromText(text: string): string[] {
+export function deriveKeywordsFromText(text: string): string[] {
   let values: string[] = [];
   let lower = text.toLowerCase();
   Object.keys(DOMAIN_RULES).forEach((domain: string) => {

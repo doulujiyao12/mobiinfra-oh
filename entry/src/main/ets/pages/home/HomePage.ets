@@ -20,12 +20,18 @@ import { SecretaryNoteCard } from './SecretaryNoteCard';
 import { HomeEmptyGuide, HomeGuidePlace } from './HomeEmptyGuide';
 import { SecretaryPortrait } from './SecretaryPortrait';
 
+import { DailyIssueDesk } from './daily/DailyIssueDesk';
+import { DailyIssueSection } from './daily/DailyIssueSection';
+
 @Component
 export struct HomePage {
   @Prop active: boolean = false;
   @Prop navigationBottomInset: number = 0;
   @ObjectLink comfortChatStore: HomeComfortChatStore;
   @ObjectLink desk: HomeSecretaryDesk;
+  @ObjectLink dailyIssues: DailyIssueDesk;
+  onGenerateDaily: (retryId: string, day: string) => Promise<void> = async (): Promise<void> => {};
+  onConfigureCodex: () => void = (): void => {};
   @Prop profile: HomeProfileViewModel = createEmptyHomeProfileViewModel();
   @Prop taskSuggestions: HomeTaskSuggestion[] = [];
   @Prop taskSuggestionsLoading: boolean = false;
@@ -388,6 +394,8 @@ export struct HomePage {
         HomeComfortSection({ chatStore: this.comfortChatStore, concerns: this.comfortConcerns,
           expanded: this.topicsExpanded, loading: this.comfortConcernsLoading, errorMessage: this.comfortConcernError,
           invitation: this.invitation, onRefresh: this.onRefreshComfortConcerns, onSendMessage: this.onSendComfortMessage })
+        DailyIssueSection({ desk: this.dailyIssues, active: this.active,
+          onGenerate: this.onGenerateDaily, onConfigure: this.onConfigureCodex })
         this.Board()
         Blank().height(this.navigationBottomInset + 20)
       }.width('100%')

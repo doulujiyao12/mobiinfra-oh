@@ -1,3 +1,4 @@
+import { dailySubject, DAILY_SUBJECT_PREFIX } from './CodexDailyProgress';
 import { util } from '@kit.ArkTS';
 import { CODEX_UPLOAD_ROUTE } from '../../utils/CodexRequestBudget';
 import { codexTaskWithDeliveryPolicy } from '../../utils/CodexDeliveryPolicy';
@@ -33,10 +34,13 @@ export class CodexChatService {
   private static instances: Map<string, CodexChatService> = new Map();
   private filesDir: string;
   private store: CodexChatStore;
+  private onDeliveryStarted?: () => void;
   private active: Map<string, CodexChatOperation> = new Map();
   private sessions: Set<string> = new Set();
 
-  private constructor(filesDir: string) { this.filesDir = filesDir; this.store = new CodexChatStore(filesDir); }
+  constructor(filesDir: string, onDeliveryStarted?: () => void) {
+    this.filesDir = filesDir; this.store = new CodexChatStore(filesDir); this.onDeliveryStarted = onDeliveryStarted;
+  }
   static get(filesDir: string): CodexChatService {
     let service = CodexChatService.instances.get(filesDir);
     if (service === undefined) { service = new CodexChatService(filesDir); CodexChatService.instances.set(filesDir, service); }
@@ -48,6 +52,10 @@ export class CodexChatService {
   private save(operation: CodexChatOperation): void { this.store.save(operation.run); }
   private requireCurrent(operation: CodexChatOperation): void {
     const owner = operation.run.sessionId;
+    if (/^daily:[a-f0-9-]{36}$/.test(owner)) {
+      if (operation.paused || !fileIo.accessSync(this.filesDir + '/issue.json')) { throw new Error('每日一事已关闭'); }
+      return;
+    }
     const lesson = /^classroom:([a-f0-9-]{36})$/.exec(owner);
     const course = /^course:([a-f0-9-]{36})$/.exec(owner);
     const exists = course ? fileIo.accessSync(this.filesDir + '/recording-analysis/course-library/' + course[1]) :
@@ -114,7 +122,8 @@ export class CodexChatService {
       const run: CodexChatRun = { version: 1, id: util.generateRandomUUID(true), sessionId: execution.sessionId,
         connectionId: target.connectionId, computerName: previous?.computerName || '', origin: previous?.origin || '',
         workspaceId: target.workspaceId, workspaceName: previous?.workspaceName || '', model: '', effort: '',
-        taskText: preparedTask, taskId: previous?.taskId || '', requestId: util.generateRandomUUID(true), submitted: false,
+        taskText: execution.sessionId.startsWith('daily:') ? '每日一事' : preparedTask,
+        taskId: previous?.taskId || '', requestId: util.generateRandomUUID(true), submitted: false,
         turnId: '', status: 'starting', notice: '正在连接所选电脑', answer: '', error: '',
         createdAt: Date.now(), updatedAt: Date.now(), artifacts: [], files: [] };
       operation = new CodexChatOperation(run); this.active.set(run.id, operation);
@@ -140,6 +149,7 @@ export class CodexChatService {
       }
       this.requireCurrent(operation);
       if (execution.isCancelled() || operation.stopRequested) { run.status = 'cancelled'; this.save(operation); return codexChatResult(run); }
+      if (run.sessionId.startsWith('daily:')) { run.notice = '正在创建委托'; this.save(operation); }
       if (previous !== null) {
         const envelope = await operation.client.call('/v1/tasks/' + run.taskId);
         const task = envelope.task;
@@ -217,13 +227,15 @@ export class CodexChatService {
       throw new Error('远端执行状态尚未确认或会话已变化，请手动同步，勿重复下发');
     }
     if (run.task !== undefined && task.revision < run.task.revision) { return; }
-    // Keep every bridge revision in memory for delta merging. Classroom views only
-    // need a new snapshot when their visible progress or available actions change.
-    const quietStudyUpdate = isStudySession(run.sessionId) && run.status === 'running' && task.status === 'running' &&
+    // Keep every delta in memory. Task cards only need new snapshots for visible progress or actions.
+    const daily = run.sessionId.startsWith('daily:');
+    const quietUpdate = (daily || isStudySession(run.sessionId)) && run.status === 'running' && task.status === 'running' &&
       run.turnId === task.turnId && run.task?.approvals.length === 0 && task.approvals.length === 0 &&
       !run.artifacts.length && !task.artifacts?.length && !run.error && !task.error;
     const lastNotice = run.notice;
     const lastStage = run.studyStage;
+    const priorSubject = run.dailySubject;
+    if (daily) { run.dailySubject = dailySubject(task, priorSubject); }
     run.task = task; run.turnId = task.turnId || run.turnId;
     run.status = task.status === 'interrupted' ? 'cancelled' : task.status;
     if (isStudySession(run.sessionId)) {
@@ -232,7 +244,8 @@ export class CodexChatService {
       run.answer = studyFinalAnswer(task);
     } else {
       run.notice = codexExecutionNotice(task, Date.now());
-      run.answer = codexChatFinalAnswer(task, run.turnId);
+      run.answer = daily ? studyFinalAnswer(task) : codexChatFinalAnswer(task, run.turnId);
+      if (daily && run.answer.trim().startsWith(DAILY_SUBJECT_PREFIX) && !run.answer.trim().includes('\n')) { run.answer = ''; }
     }
     run.error = task.error || '';
     const artifacts = (task.artifacts || []).filter((item: CodexArtifact) => !!run.turnId && item.turnId === run.turnId);
@@ -244,7 +257,7 @@ export class CodexChatService {
       throw new Error('本次交付超过 24 个文件或 512 MB，请在电脑端检查');
     }
     run.artifacts = artifacts;
-    if (!quietStudyUpdate || lastNotice !== run.notice || lastStage !== run.studyStage) { this.save(operation); }
+    if (!quietUpdate || lastNotice !== run.notice || lastStage !== run.studyStage || priorSubject !== run.dailySubject) { this.save(operation); }
   }
 
   private async follow(operation: CodexChatOperation, cancelled: () => boolean): Promise<void> {
@@ -328,7 +341,12 @@ export class CodexChatService {
 
   private async receiveFiles(operation: CodexChatOperation): Promise<void> {
     const run = operation.run;
+    if (run.sessionId.startsWith('daily:') && !run.artifacts.length) {
+      run.status = 'completed'; run.notice = ''; run.error = run.task?.artifactWarning || '';
+      this.save(operation); this.onDeliveryStarted?.(); return;
+    }
     run.status = 'receiving'; run.notice = ''; this.save(operation);
+    this.onDeliveryStarted?.();
     const store = await CodexArtifactStore.create(this.filesDir, run.origin, run.taskId);
     const failures: string[] = [];
     for (const artifact of run.artifacts) {
@@ -396,7 +414,9 @@ export class CodexChatService {
     this.sessions.add(run.sessionId);
     const operation = new CodexChatOperation(run); this.active.set(id, operation);
     try {
+      if (run.sessionId.startsWith('daily:')) { run.notice = '连接 Codex 中'; this.save(operation); }
       await this.connect(operation);
+      if (run.sessionId.startsWith('daily:')) { run.notice = '正在查询原任务'; this.save(operation); }
       this.acceptTask(operation, await operation.client.call('/v1/tasks/' + run.taskId));
       if (stop && codexTaskBusy(run.task?.status || '')) { operation.stopRequested = true; operation.stopAt = Date.now(); }
       await this.follow(operation, (): boolean => false);

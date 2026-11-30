@@ -28,6 +28,7 @@ export interface CodexChatRun {
   status: string;
   notice: string;
   studyStage?: string;
+  dailySubject?: string;
   answer: string;
   error: string;
   createdAt: number;

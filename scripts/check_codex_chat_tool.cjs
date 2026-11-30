@@ -12,19 +12,30 @@ const cache = new Map(), disk = new Map(), storage = new Map();
 const copy = value => JSON.parse(JSON.stringify(value));
 const calls = [];
 let handler, accepted = true, imageReads = 0, failDelivery = false;
+let dailyDefault = null;
+const credentialReads = [];
+let inspectDelivery;
 const connection = { origin: 'https://pc:8787', token: 'private-token-never-to-model', caCertificate: 'private-ca' };
 class MockClient {
   configure() {} close() {} cancelTaskUpdates() {} setArtifactChunkBytes() {}
   async call(route, body) { calls.push({ route, body: body && copy(body) }); return copy(await handler(route, body)); }
 }
 class MockDataStorage {
+  join(...parts) { return parts.join('/'); }
+  exists(file) { return disk.has(file); }
+  listDir(dir) {
+    return [...new Set([...disk.keys()].filter(p => p.startsWith(dir + '/')).map(p => p.slice(dir.length + 1).split('/')[0]))];
+  }
+  removeTree(dir) { for (const p of disk.keys()) if (p.startsWith(dir + '/')) disk.delete(p); }
+  writeText(file, value) { disk.set(file, JSON.parse(value)); }
+  sha256Text(value) { return require('node:crypto').createHash('sha256').update(value).digest('hex'); }
   readJson(file, fallback) { return disk.has(file) ? copy(disk.get(file)) : fallback; }
   writeJsonAtomic(file, value) { disk.set(file, copy(value)); }
 }
 const chatStorage = { sessionExists: () => true, sessionAssetsDir: (dir, id) => `${dir}/chat-sessions/assets/${id}` };
 const privacy = { requireAccepted: () => { if (!accepted) throw new Error('Privacy refused'); }, isAccepted: () => accepted };
 const mocks = {
-  '@kit.ArkTS': { JSON, util: { generateRandomUUID: () => randomUUID(), Base64Helper: class {
+  '@kit.ArkTS': { JSON, url: { URL: { parseURL: (value, base) => new URL(value, base) } }, util: { generateRandomUUID: () => randomUUID(), Base64Helper: class {
     encodeToStringSync(bytes) { return Buffer.from(bytes).toString('base64'); }
   } } },
   '@kit.CoreFileKit': { fileIo: { OpenMode: { READ_ONLY: 1 }, open: async () => ({ fd: 1 }), close: async () => {},
@@ -36,14 +47,15 @@ function load(file) {
   const name = path.basename(file);
   const special = {
     'CodexClient.ets': { CodexClient: MockClient },
-    'CodexCredentialStore.ets': { CodexCredentialStore: { load: async () => connection } },
+    'CodexCredentialStore.ets': { CodexCredentialStore: { load: async id => { credentialReads.push(id); return connection; } } },
+    'CodexChatTargetPicker.ets': { configuredCodexTarget: () => dailyDefault },
     'PrivacyConsent.ets': { PrivacyConsent: privacy },
     'DataManagerStorage.ets': { DataManagerStorage: MockDataStorage },
     'ChatSessionStorage.ets': { ChatSessionStorage: chatStorage },
     'CloudModelClient.ets': { cloudPlannerApiKey: config => config.plannerApiKey },
     'CodexArtifactStore.ets': { validateCodexArtifact: artifact => { assert.ok(artifact.id && artifact.name && artifact.size > 0); },
       CodexArtifactStore: { create: async () => ({ receive: async (_task, artifact, _client, current) => {
-        assert.equal(current(), true); if (failDelivery) throw new Error('Download failed');
+        assert.equal(current(), true); inspectDelivery?.(); if (failDelivery) throw new Error('Download failed');
         return { ...artifact, localPath: '/sandbox/codex/' + artifact.id + '/' + artifact.name };
       } }) } },
     'JsonCompat.ets': { parseJsonCompat: JSON.parse, stringifyJsonCompat: JSON.stringify }
@@ -51,11 +63,11 @@ function load(file) {
   if (special[name]) return special[name];
   const source = fs.readFileSync(file, 'utf8');
   const result = ts.transpileModule(source, { fileName: file.replace(/\.ets$/, '.ts'), reportDiagnostics: true,
-    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } });
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, experimentalDecorators: true } });
   assert.deepEqual((result.diagnostics || []).filter(d => d.category === ts.DiagnosticCategory.Error), []);
   const module = { exports: {} }; cache.set(file, module.exports);
   vm.runInNewContext(result.outputText, { module, exports: module.exports,
-    require: name => mocks[name] || load(path.resolve(path.dirname(file), name)), console,
+    require: name => mocks[name] || load(path.resolve(path.dirname(file), name)), console, Observed: type => type,
     setTimeout: fn => { queueMicrotask(fn); return 1; },
     AppStorage: { setOrCreate: (k, v) => storage.set(k, v), get: k => storage.get(k) }
   }, { filename: file });
@@ -112,6 +124,293 @@ function backend() {
   return { tasks, info, finish, call };
 }
 const request = { task: 'Create a presentation', continueRunId: '' };
+
+async function dailyIssueChecks() {
+  const base = 'entry/src/main/ets/', daily = base + 'pages/home/daily/';
+  const { DailyIssueDesk } = load(daily + 'DailyIssueDesk');
+  const { parseDailyContent, dailyIssuePrompt, dailyReadingLinks } = load(daily + 'DailyIssueContent');
+  const { dailyIssueSources } = load(daily + 'DailyIssueSources');
+  const { codexTaskWithDeliveryPolicy } = load(base + 'utils/CodexDeliveryPolicy');
+  const { MailStore } = load(base + 'utils/mail/MailStore');
+  const { CalendarMemoryStore } = load(base + 'utils/calendar/CalendarMemoryStore');
+  const { PersonMemoryStore } = load(base + 'datamanager/PersonMemoryStore');
+  const io = mocks['@kit.CoreFileKit'].fileIo;
+  let handle = 0;
+  const handles = new Map();
+  Object.assign(io, {
+    accessSync: p => disk.has(p), unlinkSync: p => assert.ok(disk.delete(p)),
+    renameSync(from, to) { assert.ok(disk.has(from)); disk.set(to, disk.get(from)); disk.delete(from); },
+    async open(p) { assert.ok(disk.has(p)); handles.set(++handle, { bytes: disk.get(p), pos: 0 }); return { fd: handle }; },
+    async stat(fd) { return { size: handles.get(fd).bytes.length }; },
+    lseek(fd, at) { handles.get(fd).pos = at; },
+    async read(fd, buffer) {
+      const h = handles.get(fd), n = Math.min(buffer.byteLength, h.bytes.length - h.pos, 4096);
+      new Uint8Array(buffer).set(h.bytes.subarray(h.pos, h.pos + n)); h.pos += n; return n;
+    },
+    async close(file) { handles.delete(file.fd); }
+  });
+  const dir = '/sandbox/daily-fixture';
+  let desk = new DailyIssueDesk(); desk.restore(dir);
+  const day = desk.today, log = dir + '/logs/' + day + '/';
+  let events = [], profileReads = 0;
+  const facade = { paths: { filesDir: dir, dailyLogRoot: dir + '/logs' }, storage: new MockDataStorage(),
+    hasBuiltIndexes: () => true, queryIndexedEventsBounded: () => ({ events }),
+    loadProfileMarkdown() { profileReads++; return '## 生活\n- 取件喜欢用快递柜。\n- 无关的家庭地址。'; } };
+  assert.equal((await dailyIssueSources(facade, day)).length, 0);
+  assert.equal(profileReads, 0); assert.match(dailyIssuePrompt(day, []), /没有采集记录.*想象/);
+  disk.set(log + 'wechat.md', Buffer.from('1. ' + 'x'.repeat(110000) + '\n\n2. 取件约在周五。验证码 654321'));
+  disk.set(dir + '/logs/2001-01-01/old.md', Buffer.from('1. PREVIOUS-DAY-ONLY'));
+  const event = { event_id: 'captured', source_refs: [day + '/wechat.md#2'], sources: ['聊天'], keywords: ['取件'], summary: '取件单需要确认' };
+  events = [event, { ...event, event_id: 'yesterday', source_refs: ['2001-01-01/old.md#1'], summary: 'PREVIOUS-DAY-ONLY' }];
+  const people = new PersonMemoryStore(dir);
+  people.save('person:self', { notes: '取件优先选周末。与本事无关的私人备注。', phone: 'UNRELATED-PHONE' }, 0);
+  people.save('person:mother', { notes: '取件习惯应只用于母亲。', name: '无关人物' }, 0);
+  const mail = new MailStore(dir), mailSettings = { ...mail.settings(), enabled: true, aiAllowed: false };
+  mail.saveSettings(mailSettings);
+  const letter = { id: 'mail:sample', uid: 1, receivedAt: Date.now(), subject: '取件通知', from: 'private',
+    body: 'PRIVATE-ORIGINAL-MAIL', bodyError: '', summary: '寄存点改到南门', reason: '', analysisKey: '', completed: false, relevant: true };
+  mail.save({ ...mail.snapshot(), day, accountKey: mail.accountKey(), items: [letter, { ...letter, id: 'mail:done', completed: true, summary: 'COMPLETED-LETTER' }] });
+  const calendar = new CalendarMemoryStore(dir), timing = { start: Date.now(), end: Date.now() + 60000 };
+  calendar.saveSettings({ ...calendar.settings(), enabled: true, profileEnabled: false });
+  calendar.save({ ...calendar.snapshot(), available: true, series: [{ key: 'cal', calendarId: 1, title: '日历取件' }],
+    occurrences: [{ key: 'now', seriesKey: 'cal', ...timing }, { key: 'done', seriesKey: 'cal', ...timing, title: 'COMPLETED-CALENDAR' }], completedKeys: ['done'] });
+  let sources = await dailyIssueSources(facade, day), evidence = JSON.stringify(sources);
+  assert.match(evidence, /取件约在周五/); assert.match(evidence, /取件喜欢用快递柜/);
+  assert.match(evidence, /取件优先选周末/);
+  assert.doesNotMatch(evidence, /寄存点|日历取件|654321|无关的家庭地址|PREVIOUS-DAY-ONLY|xxxxx|私人备注|UNRELATED-PHONE|只用于母亲/);
+  mail.saveSettings({ ...mailSettings, aiAllowed: true }); calendar.saveSettings({ ...calendar.settings(), profileEnabled: true });
+  evidence = JSON.stringify(await dailyIssueSources(facade, day));
+  assert.match(evidence, /寄存点改到南门/); assert.match(evidence, /日历取件/);
+  assert.doesNotMatch(evidence, /PRIVATE-ORIGINAL|COMPLETED/);
+  disk.set(log + 'com.tencent.wechat__basic-gui-task__家庭.md', Buffer.from(
+    '1. 会话类型：群聊\n会话名称：周末出游\n位置：右侧｜发送人：我｜聊天对象：群友｜时间原文：09:00｜时间：2020-05-23 09:00｜时间依据：采集日期兜底｜原文：想选一款能离线转录的录音卡。\n' +
+    '位置：左侧｜发送人：小林｜聊天对象：我｜时间原文：·｜时间：2020-05-23 09:01｜时间依据：采集时间兜底｜原文：我已经回复对方了。'));
+  disk.set(log + 'yylx.danmaku.bili__basic-gui-task.md', Buffer.from('1. 观看记录：录音卡传输实测，已播放 8 分钟。'));
+  const choices = await dailyIssueSources(facade, day);
+  const chat = choices.find(s => s.label === '微信 · 周末出游 · 记录 1');
+  assert.match(chat.text, /09:00 我→群友：想选一款/);
+  assert.match(chat.text, /小林→我：我已经回复/);
+  assert.doesNotMatch(chat.text, /时间依据|位置：|2020-05-23/);
+  const mailIndex = choices.findIndex(s => s.label === '邮件摘要');
+  assert.ok(choices.indexOf(chat) < mailIndex);
+  assert.ok(choices.slice(0, mailIndex).some(s => s.label.startsWith('哔哩哔哩')));
+  calendar.saveSettings({ ...calendar.settings(), profileEnabled: false });
+  const onlyMail = await dailyIssueSources({ ...facade, paths: { ...facade.paths, dailyLogRoot: '/empty' },
+    hasBuiltIndexes: () => false }, day);
+  assert.deepEqual(copy(onlyMail.filter(s => !s.label.startsWith('个人记忆')).map(s => s.label)), ['邮件摘要']);
+  const bundled = JSON.parse(dailyIssuePrompt(day, choices).split('当天记录和按需匹配的个人记忆：\n')[1]);
+  assert.ok(bundled['生活线索'].some(s => s.label.startsWith('微信')));
+  assert.ok(bundled['备用邮件'].every(s => s.label === '邮件摘要'));
+  calendar.saveSettings({ ...calendar.settings(), profileEnabled: true });
+  for (const token of ['abcdefgh ', '资料😀、', '"\\ ']) {
+    for (let i = 0; i < 14; i++) disk.set(log + 'notes' + i + '.md',
+      Buffer.from(Array.from({ length: 5 }, (_, j) => (j + 1) + '. ' + i + '/' + j + token.repeat(800)).join('\n\n')));
+    sources = await dailyIssueSources(facade, day);
+    const prompt = codexTaskWithDeliveryPolicy(dailyIssuePrompt(day, sources, Array(6).fill('旧事项'.repeat(40))));
+    assert.ok(prompt.length <= 20000); assert.ok(Buffer.byteLength(JSON.stringify({ text: prompt })) < 63500);
+  }
+  const raw = { title: '取件前备好单号', lead: '周五到南门', sections: [{ title: '确认寄存点', text: '查收取件通知。' }], draft: '', sourceIds: ['S1', 'invented'] };
+  const fence = String.fromCharCode(96).repeat(3);
+  const reply = kind => fence + 'json\n' + JSON.stringify({ ...raw, kind }) + '\n' + fence + '\n[附件](/project/outputs/result.pptx)';
+  for (const kind of ['reminder', 'report', 'plan', 'comic']) {
+    const parsed = parseDailyContent(reply(kind), sources);
+    assert.equal(parsed.kind, kind); assert.deepEqual(copy(parsed.sourceIds), ['S1']);
+  }
+  const { dailyLinkFile, dailyLinkHost } = load(daily + 'DailyIssueLinks');
+  const page = { url: 'https://b.example.org/watch/57', title: '录音卡离线对比', type: 'video',
+    description: '对比两款设备的离线转录延迟', imageUrl: 'https://img.example.org/57.jpg', imageFile: 'link-cover-1.jpg' };
+  const card = parseDailyContent(JSON.stringify({ ...raw, kind:'discovery', sections:[], links: [
+    { ...page, url:'javascript:alert(1)' }, { ...page, url:'https://user:secret@b.example.org/hidden' },
+    page, page, { ...page, url:'https://shop.example.org/item/3', imageUrl:'file:///private/file', imageFile:'../x.jpg' }
+  ] }), sources);
+  assert.equal(card.kind, 'discovery'); assert.equal(card.links.length, 2); assert.equal(dailyLinkHost(card.links[0]), 'b.example.org');
+  assert.equal(card.links[1].imageUrl, ''); assert.equal(card.links[1].imageFile, '');
+  const file = { name:'link-cover-1.jpg', localPath:'/received/cover.jpg', mimeType:'image/jpeg' };
+  assert.equal(dailyLinkFile(card.links[0], [file]), file.localPath);
+  assert.equal(dailyLinkFile(card.links[0], [{...file, mimeType:'text/plain'}]), '');
+  assert.equal(parseDailyContent(JSON.stringify({...raw, kind:'discovery', links:[page], sourceIds:[]}), sources), null);
+  assert.equal(parseDailyContent(JSON.stringify({...raw, kind:'discovery', links:[]}), sources), null);
+  const legacy = { ...raw, kind:'report', sections:[{title:'实测', text:'可以先看[测试方法](https://b.example.org/watch/57)。\n产品参数见 https://shop.example.org/item/3。'}] };
+  assert.deepEqual(copy(dailyReadingLinks(legacy)).map(link => link.url), [page.url, 'https://shop.example.org/item/3']);
+  assert.equal(legacy.links, undefined);
+  assert.equal(parseDailyContent('not structured', sources), null);
+  assert.equal(parseDailyContent(JSON.stringify({ ...raw, kind: 'report' }) + '\n[文档](/a.docx)', sources).kind, 'report');
+  assert.equal(parseDailyContent(reply('plan') + '\n' + fence + '\nextra\n' + fence, sources).kind, 'plan');
+
+  const target = { connectionId: 'daily-pc', workspaceId: 'work', settings: { model: 'codex-model', effort: '' } };
+  storage.set('huaweiAccountSessionActive', true);
+  const b = backend();
+  await assert.rejects(desk.generate(facade), /默认配置/); assert.equal(desk.entries.length, 0); assert.equal(calls.length, 0);
+  dailyDefault = target;
+  handler = async () => { throw Error('offline'); };
+  await Promise.all([desk.generate(facade), desk.generate(facade)]);
+  const id = desk.entries[0].id;
+  assert.equal(desk.entries.length, 1); assert.equal(desk.find(id).state, 'failed');
+  assert.match(desk.find(id).error, /offline/); assert.equal(calls.filter(c => c.body).length, 0);
+
+  let drop = true;
+  handler = async (route, body) => {
+    if (drop && route.startsWith('/v1/tasks/') && !body) throw Error('network lost');
+    if (route.endsWith('/turns')) {
+      const receipt = disk.get(dir + '/daily-issues/' + id + '/issue.json');
+      assert.ok(receipt.runId); assert.equal(desk.run(receipt).submitted, true);
+      assert.equal(desk.run(receipt).requestId, body.requestId); assert.equal(body.model, target.settings.model);
+    }
+    const envelope = await b.call(route, body);
+    if (drop && route.endsWith('/turns')) throw Error('reply lost after acceptance');
+    if (envelope.task?.status === 'completed') envelope.task.items.at(-1).text = reply('plan');
+    return envelope;
+  };
+  await desk.generate(facade, id);
+  assert.equal(desk.find(id).state, 'pending'); assert.equal(b.tasks.size, 1);
+  const posts = () => calls.filter(c => c.body).length, before = posts();
+  assert.equal(calls.filter(c => c.route.endsWith('/turns')).length, 1);
+  const reopen = () => { const next = new DailyIssueDesk(); next.restore(dir); return next; };
+  const waitSync = async () => {
+    for (let i = 0; i < 30 && desk.working(id); i++) await new Promise(resolve => setImmediate(resolve));
+    assert.equal(desk.working(id), false);
+  };
+  drop = false; failDelivery = true; dailyDefault = null; desk = reopen();
+  inspectDelivery = () => {
+    assert.equal(desk.find(id).content.kind, 'plan', 'The final text can be read during a long download');
+    assert.equal(desk.find(id).state, 'pending');
+  };
+  desk.recover(1); await waitSync();
+  assert.equal(desk.find(id).state, 'pending'); assert.equal(desk.find(id).content.kind, 'plan');
+  assert.equal(desk.run(desk.find(id)).files.length, 0);
+  failDelivery = false; dailyDefault = { ...target, connectionId: 'another-pc' }; desk = reopen();
+  desk.recover(2); await waitSync();
+  const count = calls.length; desk.recover(2); assert.equal(calls.length, count);
+  assert.equal(posts(), before); assert.equal(credentialReads.at(-1), 'daily-pc');
+  assert.equal(desk.find(id).state, 'ready'); assert.equal(desk.run(desk.find(id)).files.length, 1);
+  inspectDelivery = undefined;
+  assert.deepEqual(copy(desk.find(id).sources.map(s => s.id)), ['S1']);
+  desk.toggleStep(id, 0); desk = reopen(); assert.deepEqual(copy(desk.find(id).checked), [0]);
+  desk.archive(id); desk = reopen(); assert.equal(desk.forToday().archived, true);
+  await desk.generate(facade); assert.equal(posts(), before);
+  desk.remove(id); desk = reopen(); assert.equal(desk.entries.length, 0);
+  assert.equal([...disk.keys()].some(p => p.startsWith(dir + '/daily-issues/' + id)), false);
+  // Removing a receipt while an asynchronous connect is pending must prevent both dispatch and resurrection.
+  let release, started;
+  const blocked = new Promise(resolve => { started = resolve; });
+  handler = async (route, body) => {
+    if (route === '/v1/info') { started(); await new Promise(resolve => { release = resolve; }); }
+    return b.call(route, body);
+  };
+  const generation = desk.generate(facade); await blocked;
+  desk.remove(desk.forToday().id); release(); await generation;
+  assert.equal(reopen().entries.length, 0); assert.equal(posts(), before);
+  const early = randomUUID(), receipt = dir + '/daily-issues/' + early + '/issue.json';
+  disk.set(receipt, { id: early, day, state: 'preparing', runId: '', error: '', archived: false, checked: [], sources: [], content: null, cover: '' });
+  desk = reopen(); desk.recover(3);
+  assert.equal(desk.find(early).state, 'failed'); assert.equal(posts(), before); desk.remove(early);
+  // A completed run can also be recovered entirely from disk after a process death during the store's rename.
+  const outputDesk = new DailyIssueDesk(); outputDesk.restore('/sandbox/no-captures');
+  const emptyFacade = { ...facade, paths: { filesDir: '/sandbox/no-captures', dailyLogRoot: '/sandbox/no-captures/logs' }, hasBuiltIndexes: () => false };
+  const imageBridge = backend();
+  handler = async (route, body) => {
+    const response = await imageBridge.call(route, body);
+    if (route.endsWith('/turns')) assert.match(body.text, /本日没有采集记录.*想象/);
+    if (response.task?.status === 'completed') {
+      response.task.items.at(-1).text = reply('comic');
+      Object.assign(response.task.artifacts.at(-1), { name: '小C的一天.png', mimeType: 'image/png' });
+    }
+    return response;
+  };
+  await outputDesk.generate(emptyFacade);
+  const comic = outputDesk.forToday();
+  assert.equal(comic.content.kind, 'comic'); assert.deepEqual(copy(comic.content.sourceIds), []); assert.match(comic.cover, /\.png$/);
+  const issueDir = '/sandbox/no-captures/daily-issues/' + comic.id;
+  const runFile = issueDir + '/codex/chat-tools/' + comic.runId + '.json';
+  disk.set(runFile + '.tmp', disk.get(runFile)); disk.delete(runFile);
+  disk.set(issueDir + '/issue.json', { ...copy(comic), state: 'pending', content: null, cover: '' });
+  const recovered = new DailyIssueDesk(); recovered.restore('/sandbox/no-captures');
+  const beforeLocal = calls.length; recovered.recover(4);
+  assert.equal(recovered.forToday().state, 'ready'); assert.equal(recovered.forToday().cover, comic.cover); assert.equal(calls.length, beforeLocal);
+  const pickRoot = '/sandbox/links', pickDesk = new DailyIssueDesk(), pickBridge = backend();
+  pickDesk.restore(pickRoot);
+  handler = async (route, body) => {
+    const envelope = await pickBridge.call(route, body);
+    if (envelope.task?.status === 'completed') {
+      envelope.task.items.at(-1).text = JSON.stringify({ ...raw, kind:'discovery', links:[page] });
+      Object.assign(envelope.task.artifacts.at(-1), { name:page.imageFile, mimeType:'image/jpeg' });
+    }
+    return envelope;
+  };
+  await pickDesk.generate(facade);
+  const localPick = new DailyIssueDesk(); localPick.restore(pickRoot);
+  assert.equal(localPick.forToday().content.links[0].url, page.url);
+  assert.match(localPick.forToday().cover, /link-cover-1\.jpg$/);
+  const { dailyRunStatus, dailyRunIsWriting, dailySubject } = load(codex + 'CodexDailyProgress');
+  const { dailyAssignment, dailyReadableReply } = load(daily + 'DailyIssueContent');
+  const section = fs.readFileSync(path.join(root, daily + 'DailyIssueSection.ets'), 'utf8');
+  const controller = section.slice(section.indexOf('  aboutToAppear()'), section.indexOf('  @Builder private TextAction'));
+  const view = vm.runInNewContext(ts.transpileModule('class View {' + controller + '} new View()',
+    { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText, { dailyRunStatus, dailyRunIsWriting, dailyAssignment });
+  assert.match(section, /@StorageProp\(DAILY_ISSUE_REVISION\) @Watch\('refreshIssues'\)/);
+  assert.match(section, /this\.Detail\(item\)[\s\S]*?this\.rowKey\(item\)/);
+  const liveDesk = new DailyIssueDesk(); liveDesk.restore('/sandbox/live');
+  Object.assign(view, { desk: liveDesk, active: true, sheetOpen: true, rows: [] });
+  const liveBridge = backend(), subject = '整理周五取件的材料';
+  handler = async (route, body) => {
+    if (route === '/v1/info') {
+      view.selectedId = liveDesk.forToday().id; view.refreshIssues();
+      assert.equal(view.status(view.selected()), '连接 Codex 中');
+      assert.equal(view.isWriting(view.selected()), false);
+    }
+    if (route.includes('?')) {
+      view.refreshRun();
+      assert.equal(view.assignment(view.selected()), subject);
+      assert.equal(view.status(view.selected()), 'Codex 正在办理');
+      assert.equal(view.isWriting(view.selected()), true);
+      for (const patch of [
+        {status:'waitingApproval'}, {status:'receiving'}, {status:'disconnected'}, {status:'completed'},
+        {notice:'正在查询原任务'}, {task:{progress:{kind:'desktopApproval'}}},
+        {task:{executionTransport:'desktop',desktopConnected:false}}, {task:{progress:{kind:'reconnecting'}}}
+      ]) assert.equal(dailyRunIsWriting({...view.live, ...patch}), false);
+    }
+    const response = await liveBridge.call(route, body);
+    if (route.endsWith('/turns')) {
+      assert.ok(body.text.includes('今日选题：'));
+      response.task.items.push({ id: 'chosen', kind: 'assistant', turnId: response.task.turnId, text: '今日选题：' + subject });
+    }
+    if (response.task?.status === 'completed') {
+      response.task.items.at(-1).text = reply('plan'); response.task.artifacts = [];
+    }
+    return response;
+  };
+  await liveDesk.generate(facade);
+  const priorKey = view.rowKey(view.selected());
+  view.refreshIssues();
+  assert.equal(view.sheetOpen, true); assert.notEqual(view.rowKey(view.selected()), priorKey);
+  assert.equal(view.selected().content.kind, 'plan'); assert.equal(view.status(view.selected()), '已送达');
+  assert.equal(view.featured().content.title, view.selected().content.title);
+  assert.equal(dailyReadableReply(reply('plan')), ''); assert.equal(dailyReadableReply('未能查询到营业时间'), '未能查询到营业时间');
+  assert.equal(dailySubject({turnId:'new', items:[{kind:'assistant',turnId:'old',text:'今日选题：过期事项'}]}), '');
+  assert.equal(dailyRunStatus({...view.live, notice:'连接 Codex 中'}), '连接 Codex 中');
+  const historyBridge = backend(), past = '2001-01-01';
+  handler = async (route, body) => {
+    if (route.endsWith('/turns')) {
+      assert.ok(body.text.includes(past) && body.text.includes('PREVIOUS-DAY-ONLY'));
+      assert.doesNotMatch(body.text, /取件约在周五/);
+    }
+    const envelope = await historyBridge.call(route, body);
+    if (envelope.task?.status === 'completed') envelope.task.items.at(-1).text = reply('report');
+    return envelope;
+  };
+  await liveDesk.generate(facade, '', past);
+  view.pickedDay = past; view.refreshIssues();
+  assert.equal(view.featured().day, past); assert.equal(view.featured().content.kind, 'report');
+  liveDesk.archive(view.featured().id);
+  const countBefore = calls.length;
+  await liveDesk.generate(facade, '', past);
+  await assert.rejects(liveDesk.generate(facade, '', '2001-02-30'), /有效日期/);
+  await assert.rejects(liveDesk.generate(facade, '', '2999-01-01'), /有效日期/);
+  assert.equal(calls.length, countBefore);
+  view.pickedDay = ''; view.refreshIssues(); assert.equal(view.featured().day, liveDesk.today);
+  console.log('Daily issue checks passed: dated evidence and memory, opt-ins, both request limits, lifestyle-first evidence, fallback mail, five templates, rich links, durable receipts, cold-start recovery, partial delivery, archive and deletion.');
+}
+
 async function main() {
   // Default creates isolated sessions, fixed permissions, only this turn's final files.
   backend(); let e = env();
@@ -320,6 +619,7 @@ async function main() {
   // Message normalization and update paths must preserve the link to the card.
   for (const file of ['entry/src/main/ets/pages/chat/ChatSessionController.ets', 'entry/src/main/ets/utils/ChatSessionStorage.ets',
     'entry/src/main/ets/pages/chat/ChatMessageUiModel.ets']) assert.match(fs.readFileSync(path.join(root, file), 'utf8'), /codexRunId/);
+  await dailyIssueChecks();
   console.log('Codex chat tool checks passed: isolation, scoped continuation, permissions, timeout recovery, stop, approvals, uploads, delivery binding and bounded JSON.');
 }
 main().catch(error => { console.error(error); process.exitCode = 1; });

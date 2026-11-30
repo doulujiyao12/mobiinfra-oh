@@ -107,6 +107,7 @@ import {
 import { ChatSessionController, ChatSessionViewState } from './chat/ChatSessionController';
 import { HomePage } from './home/HomePage';
 import { HomeNote, SecretaryJob, SecretaryJobState, SecretaryAssignment } from './home/HomeSecretary';
+import { DailyIssueDesk } from './home/daily/DailyIssueDesk';
 import { HomeSecretaryDesk } from './home/HomeSecretaryDesk';
 import { PhoneHdcWorkflowBridge } from '../utils/selfhdc/PhoneHdcWorkflowBridge';
 import { SelfHdcTaskSettings } from '../utils/selfhdc/SelfHdcTaskSettings';
@@ -711,6 +712,7 @@ struct Index {
   @State homeTaskSuggestionError: string = '';
   @State homeComfortConcerns: HomeComfortConcern[] = [];
   @State homeComfortChatStore: HomeComfortChatStore = new HomeComfortChatStore();
+  @State private dailyIssues: DailyIssueDesk = DailyIssueDesk.shared();
   @State private secretaryDesk: HomeSecretaryDesk = new HomeSecretaryDesk();
   @State private homeReviewRequested: boolean = false;
   @State homeComfortConcernsLoading: boolean = false;
@@ -748,7 +750,7 @@ struct Index {
   private activePhoneWorkflowBridge: PhoneHdcWorkflowBridge | null = null;
   private activeTaskWorkflowCancellation: WorkflowCancellation | null = null;
   private activePhoneRunSession: PhoneHdcRunSession | null = null;
-  @StorageProp('appForegroundEpoch') @Watch('maybeShowCalendarConsent')
+  @StorageProp('appForegroundEpoch') @Watch('onForegroundEpochChanged')
   private appForegroundEpoch: number = 0;
   @StorageProp(COLLECTION_REMINDER_REQUEST_KEY) @Watch('openCollectionReminderTask')
   private collectionReminderRequest: string = '';
@@ -2834,6 +2836,7 @@ struct Index {
   }
 
   private reloadHomeViewModelIfDateChanged(): void {
+    this.dailyIssues.updateDay();
     let today = currentLocalDateKey();
     if (this.homeRecommendationViewDateKey === today &&
       !new CalendarMemoryStore(this.filesDir).settings().enabled) {
@@ -3350,6 +3353,7 @@ struct Index {
     let ctx = getContext(this) as common.UIAbilityContext;
     this.filesDir = ctx.filesDir;
     this.secretaryDesk.restore(this.filesDir);
+    this.dailyIssues.restore(this.filesDir);
     AppStorage.setOrCreate(STARTUP_SOURCE_SYNC_ENABLED_KEY, new StartupSourceSync(this.filesDir).isEnabled());
     try {
       WorkflowStorage.installDefaultWorkflowResources(this.filesDir, new SystemResourceManagerReader(ctx.resourceManager));
@@ -3510,6 +3514,11 @@ struct Index {
     this.reloadHomeViewModelIfDateChanged();
     this.startHomeRecommendationDateTimer();
     this.startPcServerMonitor();
+    this.maybeShowCalendarConsent();
+  }
+
+  private onForegroundEpochChanged(): void {
+    if (this.pageVisible) { this.dailyIssues.recover(this.appForegroundEpoch); }
     this.maybeShowCalendarConsent();
   }
 
@@ -3770,6 +3779,7 @@ struct Index {
   private initializeStartupServices(): void {
     Promise.resolve().then(async (): Promise<void> => {
       this.startupServicesReady = true;
+      if (this.pageVisible) { this.dailyIssues.recover(this.appForegroundEpoch); }
       this.maybeShowCalendarConsent();
       if (AiServiceAccess.isAllowed() && !this.homeTaskSuggestionsAutoStarted) {
         this.homeTaskSuggestionsAutoStarted = true;
@@ -8396,6 +8406,15 @@ struct Index {
           await this.refreshHomeTaskSuggestions(true);
         },
         desk: this.secretaryDesk,
+        dailyIssues: this.dailyIssues,
+        onGenerateDaily: async (retryId: string, day: string): Promise<void> => {
+          if (!this.dataManagerFacade) { throw new Error('个人记忆正在载入，请稍后再试'); }
+          await this.dailyIssues.generate(this.dataManagerFacade, retryId, day);
+        },
+        onConfigureCodex: (): void => {
+          this.codexSettingsOpen = false; this.codexHistoryOpen = false;
+          this.codexScreen = CodexScreen.Connections; this.currentTab = MainTabIndex.Codex;
+        },
         onOpenGuidePlace: (place: HomeGuidePlace): void => {
           if (place === 'review') {
             this.taskConfigViewOpen = false;

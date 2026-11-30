@@ -32,6 +32,12 @@ function defaultTarget(): DefaultTarget | null {
   return null;
 }
 
+// Strict callers pin this choice. Only the interactive picker opts into a fallback dialog.
+export function configuredCodexTarget(): CodexChatTarget | null {
+  const target = defaultTarget();
+  return target ? { connectionId: target.connectionId, workspaceId: target.workspaceId, settings: target.settings } : null;
+}
+
 export function defaultTargetLabel(): string {
   const target = defaultTarget();
   return target ? [target.computerName, target.workspaceName, target.settings.model,
