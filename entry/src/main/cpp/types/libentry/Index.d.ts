@@ -14,6 +14,10 @@ export const agentReset: () => Promise<string>;
 // OMC Visual Block NPU test
 export const omcTest: (modelDir: string) => Promise<string>;
 
+// CANN .omc Plugin dynamic-shape LLM multi-gear test (Prefill64 + Padded Tail + Decode1 + Rollback)
+export const cannLlmPluginTest: (modelDir: string) => Promise<string>;
+export const getCannPluginStatus: () => string;
+
 // Op precision test (CPU vs HiAI delegate)
 // config: "preset" for built-in test suite, or "ic,oc,ih,iw,kh,kw,sh,sw,group" for custom
 export const opTest: (config: string) => Promise<string>;

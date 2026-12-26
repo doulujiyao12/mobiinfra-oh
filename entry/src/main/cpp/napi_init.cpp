@@ -43,6 +43,8 @@
 
 // NNRT header for OMC test (HarmonyOS SDK)
 #include "HIAIModelManager.h"
+#include "HarmonyCannPluginExecutor.hpp"
+#include "CannLlmPluginBridge.hpp"
 #include "CANNKit/hiai_helper.h"
 #include <fstream>
 
@@ -1269,6 +1271,13 @@ static void LoadModelExecute(napi_env env, void* data) {
         }
     }
 
+    {
+        std::string cannRegDetail;
+        bool cannActive = RegisterHarmonyCannPluginForMnn(&cannRegDetail);
+        printf("[CANN_PLUGIN] LoadModel: active=%d (%s)\n", cannActive ? 1 : 0, cannRegDetail.c_str());
+        fflush(stdout);
+    }
+
     bool res = g_llm->load();
     if (res) {
         asyncData->success = true;
@@ -2005,6 +2014,7 @@ static napi_value SetOmMemoryReusePlan(napi_env env, napi_callback_info info) {
 
     g_omMemoryReusePlan = plan;
     HIAIModelManager::SetDeviceMemoryReusePlan(plan);
+    HarmonyCannPluginExecutor::setDeviceMemoryReusePlan(plan);
     const char *name = plan == 0 ? "UNSET" : (plan == 1 ? "LOW" : "HIGH");
     LOGI("OM device memory reuse plan = %{public}s", name);
     printf("[OM] device memory reuse plan = %s (%d)\n", name, plan);
@@ -2245,6 +2255,40 @@ static napi_value OmcTestAsync(napi_env env, napi_callback_info info) {
     napi_create_async_work(env, nullptr, resourceName, OmcTestExecute, OmcTestComplete, d, &d->work);
     napi_queue_async_work(env, d->work);
     return promise;
+}
+
+// ========== 9b. CANN .omc Plugin 动态 Shape LLM 多档位测试 ==========
+static void CannLlmPluginTestExecute(napi_env env, void* data) {
+    auto* d = static_cast<OmcTestAsyncData*>(data);
+    LOGI("CannLlmPluginTest start: %{public}s", d->modelDir.c_str());
+    d->result = RunCannLlmPluginSelfTest(d->modelDir);
+    LOGI("CannLlmPluginTest done");
+}
+
+static napi_value CannLlmPluginTestAsync(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value args[1] = {nullptr};
+    napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+    auto* d = new OmcTestAsyncData();
+    if (argc >= 1) {
+        size_t len = 0;
+        napi_get_value_string_utf8(env, args[0], nullptr, 0, &len);
+        d->modelDir.resize(len);
+        napi_get_value_string_utf8(env, args[0], &d->modelDir[0], len + 1, &len);
+    }
+    napi_value promise, resourceName;
+    napi_create_promise(env, &d->deferred, &promise);
+    napi_create_string_utf8(env, "CannLlmPluginTest", NAPI_AUTO_LENGTH, &resourceName);
+    napi_create_async_work(env, nullptr, resourceName, CannLlmPluginTestExecute, OmcTestComplete, d, &d->work);
+    napi_queue_async_work(env, d->work);
+    return promise;
+}
+
+static napi_value GetCannPluginStatus(napi_env env, napi_callback_info info) {
+    std::string status = GetCannPluginStatusJson();
+    napi_value ret;
+    napi_create_string_utf8(env, status.c_str(), status.size(), &ret);
+    return ret;
 }
 
 // ========== 10. 单算子精度测试 (Convolution on CPU vs HiAI Delegate) ==========
@@ -5628,6 +5672,8 @@ static napi_value Init(napi_env env, napi_value exports) {
         {"agentReset",   nullptr, AgentResetAsync,    nullptr, nullptr, nullptr, napi_default, nullptr},
         {"opTest",       nullptr, OpTestAsync,        nullptr, nullptr, nullptr, napi_default, nullptr},
         {"omcTest",      nullptr, OmcTestAsync,        nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"cannLlmPluginTest", nullptr, CannLlmPluginTestAsync, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"getCannPluginStatus", nullptr, GetCannPluginStatus, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"setConvMode",  nullptr, SetConvMode,        nullptr, nullptr, nullptr, napi_default, nullptr},
         {"setConvQuant", nullptr, SetConvQuant,       nullptr, nullptr, nullptr, napi_default, nullptr},
         {"setInt8XScale",nullptr, SetInt8XScale,      nullptr, nullptr, nullptr, napi_default, nullptr},
@@ -5641,6 +5687,7 @@ static napi_value Init(napi_env env, napi_value exports) {
         {"getLogs",      nullptr, GetLogs,            nullptr, nullptr, nullptr, napi_default, nullptr},
         {"clearLogs",    nullptr, ClearLogs,          nullptr, nullptr, nullptr, napi_default, nullptr},
     };
+    RegisterHarmonyCannPluginForMnn();
     napi_define_properties(env, exports, sizeof(desc) / sizeof(desc[0]), desc);
     return exports;
 }

@@ -128,7 +128,7 @@ struct Index {
 
   private switchModelVariant(variant: string): void {
     let nextVariant = '';
-    if (variant === 'modelv2' || variant === 'modelv3' || variant === 'modelv4' || variant === 'model_omc') {
+    if (variant === 'modelv2' || variant === 'modelv3' || variant === 'modelv4' || variant === 'model_omc' || variant === 'model_cann_llm') {
       nextVariant = variant;
     }
     if (this.selectedModelVariant === nextVariant) {
@@ -225,20 +225,72 @@ struct Index {
     }
   }
 
+  private removePathRecursive(targetPath: string): number {
+    let deleted = 0;
+    let st: fs.Stat;
+    try {
+      st = fs.statSync(targetPath);
+    } catch (e) {
+      return 0;
+    }
+    if (st.isDirectory()) {
+      let children: string[] = [];
+      try {
+        children = fs.listFileSync(targetPath);
+      } catch (e) {
+        children = [];
+      }
+      for (let child of children) {
+        deleted += this.removePathRecursive(`${targetPath}/${child}`);
+      }
+      try {
+        fs.rmdirSync(targetPath);
+      } catch (e) {}
+    } else {
+      try {
+        fs.unlinkSync(targetPath);
+        deleted++;
+      } catch (e) {}
+    }
+    return deleted;
+  }
+
+  private ensureParentDirs(filePath: string): void {
+    let lastSlash = filePath.lastIndexOf('/');
+    if (lastSlash <= 0) {
+      return;
+    }
+    let dirPath = filePath.substring(0, lastSlash);
+    let parts = dirPath.split('/');
+    let cur = '';
+    for (let part of parts) {
+      if (part.length === 0) {
+        continue;
+      }
+      cur = `${cur}/${part}`;
+      try {
+        if (!fs.accessSync(cur)) {
+          fs.mkdirSync(cur);
+        }
+      } catch (e) {
+        try { fs.mkdirSync(cur); } catch (e2) {}
+      }
+    }
+  }
+
   deleteModelFiles() {
     try {
       if (!fs.accessSync(this.modelDir)) {
         this.output = `模型文件夹不存在，无需删除。`;
         return;
       }
-      let files = fs.listFileSync(this.modelDir);
+      let entries = fs.listFileSync(this.modelDir);
       let count = 0;
-      for (let f of files) {
-        fs.unlinkSync(`${this.modelDir}/${f}`);
-        count++;
+      for (let f of entries) {
+        count += this.removePathRecursive(`${this.modelDir}/${f}`);
       }
       this.modelLoaded = false;
-      this.output = `成功删除了 ${count} 个模型文件，\n现在可以重新下载了。`;
+      this.output = `成功删除了 ${count} 个模型文件（含子目录），\n现在可以重新下载了。`;
     } catch (e) {
       this.output = `删除模型文件失败: ${e}`;
     }
@@ -357,7 +409,7 @@ struct Index {
   }
 
   deleteDebugOutputs() {
-    let variants = ['model', 'modelv2', 'modelv3', 'modelv4', 'model_omc'];
+    let variants = ['model', 'modelv2', 'modelv3', 'modelv4', 'model_omc', 'model_cann_llm'];
     let totalDeleted = 0;
     let results: string[] = [];
     for (let variant of variants) {
@@ -612,6 +664,7 @@ struct Index {
       let resolved = false;
 
       try {
+        this.ensureParentDirs(savePath);
         fileHandle = fs.openSync(savePath, fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY |
         fs.OpenMode.TRUNC);
       } catch (e) {
@@ -1046,6 +1099,30 @@ struct Index {
                   .catch((err: Error) => { this.output = 'OMC Test 异常: ' + JSON.stringify(err); });
               })
 
+            Button('CANN LLM Plugin 测试 (动态多档 NPU)')
+              .width('95%')
+              .height(44)
+              .backgroundColor('#00897B')
+              .borderRadius(10)
+              .fontSize(16)
+              .margin({ top: 10 })
+              .onClick(() => {
+                if (!fs.accessSync(this.modelDir)) {
+                  this.output = `模型目录不存在: ${this.modelDir}\n请在"高级配置"切换到 model_cann_llm 并下载模型`;
+                  return;
+                }
+                let statusStr = '';
+                try {
+                  statusStr = mnnllm.getCannPluginStatus();
+                } catch (e) {
+                  statusStr = 'unknown';
+                }
+                this.output = `正在运行 CANN LLM Plugin 多档动态测试...\n目录: ${this.modelDir}\n状态: ${statusStr}`;
+                mnnllm.cannLlmPluginTest(this.modelDir)
+                  .then((result: string) => { this.output = result; })
+                  .catch((err: Error) => { this.output = 'CANN LLM Plugin 测试异常: ' + JSON.stringify(err); });
+              })
+
             Button('Runtime Logs')
               .width('95%')
               .height(44)
@@ -1214,7 +1291,17 @@ struct Index {
                 Text('model_omc - OMC NPU 模型测试').fontSize(15).fontColor('#333')
               }.width('100%').margin({ bottom: 8 })
 
-              Text('modelv2 / modelv3 / modelv4 / model_omc 只能选一个；都不选时使用默认 model 目录')
+              Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
+                Checkbox({ name: 'modelCannLlm' })
+                  .select(this.selectedModelVariant === 'model_cann_llm')
+                  .selectedColor('#00897B')
+                  .onChange((value: boolean) => {
+                    this.switchModelVariant(value ? 'model_cann_llm' : '');
+                  })
+                Text('model_cann_llm - CANN LLM Plugin 多档动态测试').fontSize(15).fontColor('#333')
+              }.width('100%').margin({ bottom: 8 })
+
+              Text('modelv2 / modelv3 / modelv4 / model_omc / model_cann_llm 只能选一个；都不选时使用默认 model 目录')
                 .fontSize(13)
                 .fontColor('#666')
                 .width('100%')
