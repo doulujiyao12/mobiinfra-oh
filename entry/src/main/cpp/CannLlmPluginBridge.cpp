@@ -669,20 +669,37 @@ std::string runDirectExecutorFallback(const std::string& omcBaseDir, const Parse
                              static_cast<size_t>(qLen) * pmeta.hiddenSize);
 
         // State-Delta in-place KV writeback (ONLY addTokens valid tokens!)
+        // Handles both FP16 new_k/v (direct memcpy) and FP32 new_k/v (FP32->FP16 cast).
         if (addTokens > 0 && stateCur + addTokens <= pmeta.maxCtx) {
             uint16_t* mp = static_cast<uint16_t*>(maskBuf->ptr);
             for (int i = 0; i < addTokens; ++i) {
                 mp[stateCur + i] = zero16;
             }
-            const size_t copyBytes = static_cast<size_t>(addTokens) * pmeta.headDim * sizeof(uint16_t);
+            const size_t totalDeltaElems =
+                static_cast<size_t>(pmeta.kvHeads) * static_cast<size_t>(qLen) * static_cast<size_t>(pmeta.headDim);
+            const size_t copyElems = static_cast<size_t>(addTokens) * static_cast<size_t>(pmeta.headDim);
             for (int s = 0; s < pmeta.stateCount; ++s) {
-                uint8_t* dst       = static_cast<uint8_t*>(kvStates[s]->ptr);
-                const uint8_t* src = static_cast<const uint8_t*>(kvUpdates[s][gearIdx]->ptr);
-                for (int h = 0; h < pmeta.kvHeads; ++h) {
-                    const size_t dstOff =
-                        (static_cast<size_t>(h) * pmeta.maxCtx + stateCur) * pmeta.headDim * sizeof(uint16_t);
-                    const size_t srcOff = static_cast<size_t>(h) * qLen * pmeta.headDim * sizeof(uint16_t);
-                    ::memcpy(dst + dstOff, src + srcOff, copyBytes);
+                const bool deltaIsFp32 = (kvUpdates[s][gearIdx]->bytes == totalDeltaElems * sizeof(float));
+                if (deltaIsFp32) {
+                    uint16_t* dst    = static_cast<uint16_t*>(kvStates[s]->ptr);
+                    const float* src = static_cast<const float*>(kvUpdates[s][gearIdx]->ptr);
+                    for (int h = 0; h < pmeta.kvHeads; ++h) {
+                        const size_t dstOff = (static_cast<size_t>(h) * pmeta.maxCtx + stateCur) * pmeta.headDim;
+                        const size_t srcOff = static_cast<size_t>(h) * qLen * pmeta.headDim;
+                        for (size_t e = 0; e < copyElems; ++e) {
+                            dst[dstOff + e] = float32ToFp16(src[srcOff + e]);
+                        }
+                    }
+                } else {
+                    uint8_t* dst           = static_cast<uint8_t*>(kvStates[s]->ptr);
+                    const uint8_t* src     = static_cast<const uint8_t*>(kvUpdates[s][gearIdx]->ptr);
+                    const size_t copyBytes = copyElems * sizeof(uint16_t);
+                    for (int h = 0; h < pmeta.kvHeads; ++h) {
+                        const size_t dstOff =
+                            (static_cast<size_t>(h) * pmeta.maxCtx + stateCur) * pmeta.headDim * sizeof(uint16_t);
+                        const size_t srcOff = static_cast<size_t>(h) * qLen * pmeta.headDim * sizeof(uint16_t);
+                        ::memcpy(dst + dstOff, src + srcOff, copyBytes);
+                    }
                 }
             }
             stateCur += addTokens;
@@ -695,6 +712,14 @@ std::string runDirectExecutorFallback(const std::string& omcBaseDir, const Parse
 
     if (!execGearStep(prefillIdx, prefillSeq, 0, ms, st)) {
         oss << "[FAIL] 1. Prefill(seq=" << prefillSeq << ") failed\n";
+        double decProbeMs = 0.0;
+        TensorStats decProbeSt;
+        if (execGearStep(decodeIdx, decodeSeq, 0, decProbeMs, decProbeSt)) {
+            oss << "[INFO] Probe Decode(seq=" << decodeSeq << ") SUCCEEDED: " << decProbeMs << " ms | meanAbs="
+                << decProbeSt.meanAbs << "\n";
+        } else {
+            oss << "[INFO] Probe Decode(seq=" << decodeSeq << ") also failed\n";
+        }
         exec->unload();
         return oss.str();
     }

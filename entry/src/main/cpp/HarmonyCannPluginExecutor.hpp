@@ -11,8 +11,10 @@
 //      LLM chunks + gears coexist without NPU DMA memory exhaustion.
 //    - Uses authentic OH_NNExecutor_Create{Input,Output}TensorDesc descriptors with
 //      name-based routing (immune to ATC input/output reordering).
-//    - Shares the EXACT SAME zero-copy ION `NN_Tensor*` handles across all gears
-//      for persistent `past_kv_mask` and `past_k/v` KV Cache states.
+//    - Shares persistent `past_kv_mask` and `past_k/v` KV Cache states across
+//      different per-gear OH_NNExecutors via OH_NNTensor_GetFd +
+//      OH_NNTensor_CreateWithFd (zero-copy ION fd sharing), with automatic
+//      native-tensor mirror fallback if a firmware rejects CreateWithFd on RunSync.
 //
 
 #ifndef HARMONY_CANN_PLUGIN_EXECUTOR_HPP_
@@ -50,16 +52,28 @@ public:
 private:
 #ifdef __OHOS__
     struct CachedTensor {
-        NN_Tensor* tensor = nullptr;
-        size_t bytes      = 0;
+        OH_NNExecutor* ownerExec = nullptr;
+        NN_Tensor* tensor        = nullptr;
+        size_t bytes             = 0;
+        int fd                   = -1;
+    };
+
+    struct MirrorSync {
+        std::shared_ptr<MNN::plugin::CannBuffer> canonicalBuf;
+        NN_Tensor* gearTensor = nullptr;
+        size_t bytes          = 0;
     };
 
     bool findHiaiDevice(size_t& outDeviceId);
     OH_NNExecutor* getOrLoadExecutor(const std::string& omcPath);
-    NN_Tensor* createOrReuseTensorFromDesc(NN_TensorDesc* desc,
-                                           const std::shared_ptr<MNN::plugin::CannBuffer>& buf,
-                                           bool copyInitialHostData,
-                                           const std::string& label);
+    NN_Tensor* bindTensorFromDesc(OH_NNExecutor* exec,
+                                  int gearIndex,
+                                  NN_TensorDesc* desc,
+                                  const std::shared_ptr<MNN::plugin::CannBuffer>& buf,
+                                  bool copyInitialHostData,
+                                  bool forceDedicatedTensor,
+                                  const std::string& label);
+    bool rebuildGearWithDedicatedSharedTensors(int gearIndex);
 
     size_t mDeviceId = 0;
     MNN::plugin::CannModelLoadConfig mConfig;
@@ -69,6 +83,11 @@ private:
     std::vector<NN_Tensor*> mOwnedTensors;
     std::vector<std::vector<NN_Tensor*>> mGearInputs;
     std::vector<std::vector<NN_Tensor*>> mGearOutputs;
+    std::vector<std::vector<std::shared_ptr<MNN::plugin::CannBuffer>>> mBoundInputBufs;
+    std::vector<std::vector<std::shared_ptr<MNN::plugin::CannBuffer>>> mBoundOutputBufs;
+    std::vector<std::vector<MirrorSync>> mGearMirrorInputs;
+    std::vector<bool> mGearUsesFdShare;
+    std::vector<bool> mGearTriedDedicatedFallback;
 #endif
 };
 

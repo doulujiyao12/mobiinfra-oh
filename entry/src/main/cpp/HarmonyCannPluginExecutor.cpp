@@ -57,7 +57,6 @@ bool matchTensorName(const std::string& nnName, const std::string& specName) {
     if (hasSuffix(nnName, "/" + specName) || hasSuffix(nnName, ":" + specName)) {
         return true;
     }
-    // Some ATC graphs append ":0" to output tensor names
     if (nnName == specName + ":0" || hasSuffix(nnName, "/" + specName + ":0")) {
         return true;
     }
@@ -104,7 +103,6 @@ int findSpecIndexForNnSlot(const std::string& nnName,
                            size_t nnIdx,
                            const std::vector<MNN::plugin::CannTensorSpec>& specs,
                            const std::vector<bool>& used) {
-    // 1. Exact or suffix name match
     if (!nnName.empty()) {
         for (size_t i = 0; i < specs.size(); ++i) {
             if (!used[i] && matchTensorName(nnName, specs[i].name)) {
@@ -112,11 +110,9 @@ int findSpecIndexForNnSlot(const std::string& nnName,
             }
         }
     }
-    // 2. Fallback to positional index if available
     if (nnIdx < specs.size() && !used[nnIdx]) {
         return static_cast<int>(nnIdx);
     }
-    // 3. First unused slot
     for (size_t i = 0; i < specs.size(); ++i) {
         if (!used[i]) {
             return static_cast<int>(i);
@@ -167,9 +163,6 @@ std::shared_ptr<MNN::plugin::CannBuffer> HarmonyCannPluginExecutor::allocBuffer(
     if (mDeviceId == 0) {
         findHiaiDevice(mDeviceId);
     }
-    // Allocate 64-byte aligned host staging buffer; during bindGearBuffers()
-    // ownership migrates into an NNRt-owned ION NN_Tensor buffer (or zero-copy
-    // OH_NNTensor_CreateWithFd when buf->fd >= 0).
     auto buf   = std::make_shared<MNN::plugin::CannBuffer>();
     buf->bytes = bytes;
     void* mem  = nullptr;
@@ -181,7 +174,6 @@ std::shared_ptr<MNN::plugin::CannBuffer> HarmonyCannPluginExecutor::allocBuffer(
     }
     buf->ptr = mem;
     return std::shared_ptr<MNN::plugin::CannBuffer>(buf.get(), [buf](MNN::plugin::CannBuffer* b) {
-        // Only free host staging memory if NOT migrated to an NN_Tensor or ION fd
         if (b && b->ptr && b->native == nullptr && b->fd < 0) {
             free(b->ptr);
             b->ptr = nullptr;
@@ -195,8 +187,6 @@ OH_NNExecutor* HarmonyCannPluginExecutor::getOrLoadExecutor(const std::string& o
         return it->second;
     }
 
-    // Prefer ConstructWithOfflineModelFile so external weights (SubGraph_0.weight
-    // beside the .omc) are resolved natively by NNRt / HIAI_F.
     std::vector<uint8_t> fallbackBuf;
     OH_NNCompilation* comp = OH_NNCompilation_ConstructWithOfflineModelFile(omcPath.c_str());
     if (!comp && !hasSiblingWeightFile(omcPath)) {
@@ -218,7 +208,6 @@ OH_NNExecutor* HarmonyCannPluginExecutor::getOrLoadExecutor(const std::string& o
         return nullptr;
     }
 
-    // Apply CANN Kit options matching HIAIModelManager.cpp
     ret = HMS_HiAIOptions_SetBandMode(comp, HiAI_BandMode::HIAI_BANDMODE_NORMAL);
     if (ret == OH_NN_SUCCESS) {
         std::vector<HiAI_ExecuteDevice> devices {HiAI_ExecuteDevice::HIAI_EXECUTE_DEVICE_NPU};
@@ -261,10 +250,13 @@ OH_NNExecutor* HarmonyCannPluginExecutor::getOrLoadExecutor(const std::string& o
     return exec;
 }
 
-NN_Tensor* HarmonyCannPluginExecutor::createOrReuseTensorFromDesc(
+NN_Tensor* HarmonyCannPluginExecutor::bindTensorFromDesc(
+    OH_NNExecutor* exec,
+    int gearIndex,
     NN_TensorDesc* desc,
     const std::shared_ptr<MNN::plugin::CannBuffer>& buf,
     bool copyInitialHostData,
+    bool forceDedicatedTensor,
     const std::string& label) {
     if (!desc || !buf) {
         return nullptr;
@@ -272,12 +264,46 @@ NN_Tensor* HarmonyCannPluginExecutor::createOrReuseTensorFromDesc(
     size_t descBytes = 0;
     OH_NNTensorDesc_GetByteSize(desc, &descBytes);
 
-    // Critical for multi-gear zero-copy KV Cache & past_kv_mask sharing:
-    // If this CannBuffer was already bound for an earlier gear with the same
-    // byte size, return the EXACT SAME NN_Tensor* handle!
+    // Check whether this CannBuffer was already bound for another gear (e.g.
+    // persistent `past_kv_mask` or `past_k/v` shared across decode & prefill).
     auto it = mSharedTensors.find(buf.get());
     if (it != mSharedTensors.end() && (descBytes == 0 || it->second.bytes == descBytes)) {
-        return it->second.tensor;
+        // Case 1: Same single `--dynamic_dims` executor -> reuse exact NN_Tensor*
+        if (it->second.ownerExec == exec) {
+            return it->second.tensor;
+        }
+        // Case 2: Different per-gear OH_NNExecutor -> NEVER pass exec0's NN_Tensor*
+        // raw to exec1! First try zero-copy ION fd sharing via OH_NNTensor_CreateWithFd;
+        // if forceDedicatedTensor or CreateWithFd fails, allocate a dedicated NN_Tensor
+        // owned by exec1 and mirror-sync from canonicalBuf before execute(gearIndex).
+        if (!forceDedicatedTensor && it->second.fd >= 0) {
+            const size_t mapBytes = descBytes > 0 ? descBytes : it->second.bytes;
+            NN_Tensor* fdTensor   = OH_NNTensor_CreateWithFd(mDeviceId, desc, it->second.fd, mapBytes, 0);
+            if (fdTensor != nullptr) {
+                mOwnedTensors.push_back(fdTensor);
+                mGearUsesFdShare[gearIndex] = true;
+                return fdTensor;
+            }
+            std::printf("[CANN_PLUGIN] WARN: CreateWithFd failed for '%s' (fd=%d), using mirror tensor\n",
+                        label.c_str(), it->second.fd);
+            std::fflush(stdout);
+        }
+
+        // Dedicated tensor with pre-execute mirror sync from canonical ION buffer
+        NN_Tensor* mirrorTensor = OH_NNTensor_Create(mDeviceId, desc);
+        if (!mirrorTensor) {
+            CANN_LOGE("OH_NNTensor_Create(mirror) failed for %{public}s", label.c_str());
+            return nullptr;
+        }
+        size_t mirrorBytes = 0;
+        OH_NNTensor_GetSize(mirrorTensor, &mirrorBytes);
+        mOwnedTensors.push_back(mirrorTensor);
+        MirrorSync ms;
+        ms.canonicalBuf = buf;
+        ms.gearTensor   = mirrorTensor;
+        ms.bytes        = mirrorBytes > 0 ? mirrorBytes : buf->bytes;
+        mGearMirrorInputs[gearIndex].push_back(ms);
+        return mirrorTensor;
     }
 
     NN_Tensor* tensor = nullptr;
@@ -297,9 +323,14 @@ NN_Tensor* HarmonyCannPluginExecutor::createOrReuseTensorFromDesc(
     if (buf->bytes > 0 && actualBytes > 0 && buf->bytes != actualBytes) {
         CANN_LOGI("Tensor %{public}s byte size adjusted: plugin=%{public}zu nnrt=%{public}zu", label.c_str(),
                   buf->bytes, actualBytes);
-        std::printf("[CANN_PLUGIN] WARN: tensor '%s' bytes plugin=%zu vs nnrt=%zu\n", label.c_str(), buf->bytes,
+        std::printf("[CANN_PLUGIN] INFO: tensor '%s' bytes plugin=%zu -> nnrt=%zu\n", label.c_str(), buf->bytes,
                     actualBytes);
         std::fflush(stdout);
+    }
+
+    int tensorFd = -1;
+    if (OH_NNTensor_GetFd(tensor, &tensorFd) != OH_NN_SUCCESS) {
+        tensorFd = -1;
     }
 
     mOwnedTensors.push_back(tensor);
@@ -321,8 +352,10 @@ NN_Tensor* HarmonyCannPluginExecutor::createOrReuseTensorFromDesc(
     }
 
     CachedTensor cached;
+    cached.ownerExec          = exec;
     cached.tensor             = tensor;
     cached.bytes              = actualBytes > 0 ? actualBytes : buf->bytes;
+    cached.fd                 = tensorFd;
     mSharedTensors[buf.get()] = cached;
     return tensor;
 }
@@ -351,6 +384,11 @@ bool HarmonyCannPluginExecutor::loadModel(const MNN::plugin::CannModelLoadConfig
     }
     mGearInputs.resize(numGears);
     mGearOutputs.resize(numGears);
+    mBoundInputBufs.resize(numGears);
+    mBoundOutputBufs.resize(numGears);
+    mGearMirrorInputs.resize(numGears);
+    mGearUsesFdShare.assign(numGears, false);
+    mGearTriedDedicatedFallback.assign(numGears, false);
     return true;
 }
 
@@ -382,7 +420,11 @@ bool HarmonyCannPluginExecutor::bindGearBuffers(
         return false;
     }
 
-    // Bind inputs using authentic executor descriptors with name-based routing
+    mBoundInputBufs[gearIndex]  = inputs;
+    mBoundOutputBufs[gearIndex] = outputs;
+    mGearMirrorInputs[gearIndex].clear();
+    mGearUsesFdShare[gearIndex] = false;
+
     mGearInputs[gearIndex].assign(nnInCount, nullptr);
     std::vector<bool> inUsed(inputs.size(), false);
     for (size_t nnIdx = 0; nnIdx < nnInCount; ++nnIdx) {
@@ -401,8 +443,9 @@ bool HarmonyCannPluginExecutor::bindGearBuffers(
             return false;
         }
         inUsed[pIdx] = true;
-        NN_Tensor* t = createOrReuseTensorFromDesc(desc, inputs[pIdx], /*copyInitialHostData=*/true,
-                                                   nnName.empty() ? gear.inputSpecs[pIdx].name : nnName);
+        NN_Tensor* t = bindTensorFromDesc(exec, gearIndex, desc, inputs[pIdx], /*copyInitialHostData=*/true,
+                                          /*forceDedicatedTensor=*/false,
+                                          nnName.empty() ? gear.inputSpecs[pIdx].name : nnName);
         OH_NNTensorDesc_Destroy(&desc);
         if (!t) {
             return false;
@@ -410,7 +453,6 @@ bool HarmonyCannPluginExecutor::bindGearBuffers(
         mGearInputs[gearIndex][nnIdx] = t;
     }
 
-    // Bind outputs using authentic executor descriptors with name-based routing
     mGearOutputs[gearIndex].assign(nnOutCount, nullptr);
     std::vector<bool> outUsed(outputs.size(), false);
     for (size_t nnIdx = 0; nnIdx < nnOutCount; ++nnIdx) {
@@ -429,8 +471,9 @@ bool HarmonyCannPluginExecutor::bindGearBuffers(
             return false;
         }
         outUsed[pIdx] = true;
-        NN_Tensor* t  = createOrReuseTensorFromDesc(desc, outputs[pIdx], /*copyInitialHostData=*/false,
-                                                    nnName.empty() ? gear.outputSpecs[pIdx].name : nnName);
+        NN_Tensor* t  = bindTensorFromDesc(exec, gearIndex, desc, outputs[pIdx], /*copyInitialHostData=*/false,
+                                           /*forceDedicatedTensor=*/false,
+                                           nnName.empty() ? gear.outputSpecs[pIdx].name : nnName);
         OH_NNTensorDesc_Destroy(&desc);
         if (!t) {
             return false;
@@ -438,8 +481,54 @@ bool HarmonyCannPluginExecutor::bindGearBuffers(
         mGearOutputs[gearIndex][nnIdx] = t;
     }
 
-    std::printf("[CANN_PLUGIN] Bound gear %d (seq=%d): in=%zu out=%zu sharedTensors=%zu ownedTensors=%zu\n",
-                gearIndex, gear.seqLen, nnInCount, nnOutCount, mSharedTensors.size(), mOwnedTensors.size());
+    std::printf("[CANN_PLUGIN] Bound gear %d (seq=%d): in=%zu out=%zu fdShare=%d mirrorSync=%zu ownedTensors=%zu\n",
+                gearIndex, gear.seqLen, nnInCount, nnOutCount, mGearUsesFdShare[gearIndex] ? 1 : 0,
+                mGearMirrorInputs[gearIndex].size(), mOwnedTensors.size());
+    std::fflush(stdout);
+    return true;
+}
+
+bool HarmonyCannPluginExecutor::rebuildGearWithDedicatedSharedTensors(int gearIndex) {
+    OH_NNExecutor* exec = mGearExecutors[gearIndex];
+    const auto& gear    = mConfig.gears[gearIndex];
+    const auto& inputs  = mBoundInputBufs[gearIndex];
+    size_t nnInCount    = mGearInputs[gearIndex].size();
+
+    mGearMirrorInputs[gearIndex].clear();
+    mGearUsesFdShare[gearIndex] = false;
+    std::vector<bool> inUsed(inputs.size(), false);
+    for (size_t nnIdx = 0; nnIdx < nnInCount; ++nnIdx) {
+        NN_TensorDesc* desc = OH_NNExecutor_CreateInputTensorDesc(exec, nnIdx);
+        if (!desc) {
+            return false;
+        }
+        const char* rawName = nullptr;
+        std::string nnName;
+        if (OH_NNTensorDesc_GetName(desc, &rawName) == OH_NN_SUCCESS && rawName != nullptr) {
+            nnName = rawName;
+        }
+        const int pIdx = findSpecIndexForNnSlot(nnName, nnIdx, gear.inputSpecs, inUsed);
+        if (pIdx < 0) {
+            OH_NNTensorDesc_Destroy(&desc);
+            return false;
+        }
+        inUsed[pIdx] = true;
+        auto it      = mSharedTensors.find(inputs[pIdx].get());
+        if (it != mSharedTensors.end() && it->second.ownerExec != exec) {
+            NN_Tensor* t = bindTensorFromDesc(exec, gearIndex, desc, inputs[pIdx], /*copyInitialHostData=*/true,
+                                              /*forceDedicatedTensor=*/true,
+                                              nnName.empty() ? gear.inputSpecs[pIdx].name : nnName);
+            OH_NNTensorDesc_Destroy(&desc);
+            if (!t) {
+                return false;
+            }
+            mGearInputs[gearIndex][nnIdx] = t;
+        } else {
+            OH_NNTensorDesc_Destroy(&desc);
+        }
+    }
+    std::printf("[CANN_PLUGIN] Rebuilt gear %d with %zu dedicated mirror KV tensors\n", gearIndex,
+                mGearMirrorInputs[gearIndex].size());
     std::fflush(stdout);
     return true;
 }
@@ -449,10 +538,33 @@ bool HarmonyCannPluginExecutor::execute(int gearIndex) {
         mGearExecutors[gearIndex] == nullptr) {
         return false;
     }
+    auto syncMirrors = [&]() {
+        for (const auto& ms : mGearMirrorInputs[gearIndex]) {
+            if (ms.canonicalBuf && ms.canonicalBuf->ptr && ms.gearTensor) {
+                void* dst = OH_NNTensor_GetDataBuffer(ms.gearTensor);
+                if (dst && ms.bytes > 0) {
+                    const size_t n = std::min(ms.bytes, ms.canonicalBuf->bytes);
+                    ::memcpy(dst, ms.canonicalBuf->ptr, n);
+                }
+            }
+        }
+    };
+
+    syncMirrors();
     auto& ins            = mGearInputs[gearIndex];
     auto& outs           = mGearOutputs[gearIndex];
     OH_NN_ReturnCode ret = OH_NNExecutor_RunSync(mGearExecutors[gearIndex], ins.data(), ins.size(), outs.data(),
                                                  outs.size());
+    if (ret != OH_NN_SUCCESS && mGearUsesFdShare[gearIndex] && !mGearTriedDedicatedFallback[gearIndex]) {
+        mGearTriedDedicatedFallback[gearIndex] = true;
+        std::printf("[CANN_PLUGIN] WARN: RunSync gear=%d failed ret=%d with CreateWithFd; retrying with dedicated KV tensors\n",
+                    gearIndex, static_cast<int>(ret));
+        std::fflush(stdout);
+        if (rebuildGearWithDedicatedSharedTensors(gearIndex)) {
+            syncMirrors();
+            ret = OH_NNExecutor_RunSync(mGearExecutors[gearIndex], ins.data(), ins.size(), outs.data(), outs.size());
+        }
+    }
     if (ret != OH_NN_SUCCESS) {
         CANN_LOGE("OH_NNExecutor_RunSync failed gear=%{public}d ret=%{public}d", gearIndex, static_cast<int>(ret));
         std::printf("[CANN_PLUGIN] ERROR: RunSync failed gear=%d ret=%d\n", gearIndex, static_cast<int>(ret));
@@ -472,6 +584,11 @@ void HarmonyCannPluginExecutor::unload() {
     mSharedTensors.clear();
     mGearInputs.clear();
     mGearOutputs.clear();
+    mBoundInputBufs.clear();
+    mBoundOutputBufs.clear();
+    mGearMirrorInputs.clear();
+    mGearUsesFdShare.clear();
+    mGearTriedDedicatedFallback.clear();
     mGearExecutors.clear();
     for (auto& kv : mExecutorsByPath) {
         if (kv.second) {
