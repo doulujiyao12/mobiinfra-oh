@@ -128,7 +128,7 @@ struct Index {
 
   private switchModelVariant(variant: string): void {
     let nextVariant = '';
-    if (variant === 'modelv2' || variant === 'modelv3' || variant === 'modelv4' || variant === 'model_omc' || variant === 'model_cann_llm') {
+    if (variant === 'modelv2' || variant === 'modelv3' || variant === 'modelv4' || variant === 'model_omc' || variant === 'model_cann_llm' || variant === 'model_cann_full') {
       nextVariant = variant;
     }
     if (this.selectedModelVariant === nextVariant) {
@@ -409,7 +409,7 @@ struct Index {
   }
 
   deleteDebugOutputs() {
-    let variants = ['model', 'modelv2', 'modelv3', 'modelv4', 'model_omc', 'model_cann_llm'];
+    let variants = ['model', 'modelv2', 'modelv3', 'modelv4', 'model_omc', 'model_cann_llm', 'model_cann_full'];
     let totalDeleted = 0;
     let results: string[] = [];
     for (let variant of variants) {
@@ -1298,10 +1298,20 @@ struct Index {
                   .onChange((value: boolean) => {
                     this.switchModelVariant(value ? 'model_cann_llm' : '');
                   })
-                Text('model_cann_llm - CANN LLM Plugin 多档动态测试').fontSize(15).fontColor('#333')
+                Text('model_cann_llm - CANN LLM Plugin 单Chunk测试').fontSize(15).fontColor('#333')
               }.width('100%').margin({ bottom: 8 })
 
-              Text('modelv2 / modelv3 / modelv4 / model_omc / model_cann_llm 只能选一个；都不选时使用默认 model 目录')
+              Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
+                Checkbox({ name: 'modelCannFull' })
+                  .select(this.selectedModelVariant === 'model_cann_full')
+                  .selectedColor('#00695C')
+                  .onChange((value: boolean) => {
+                    this.switchModelVariant(value ? 'model_cann_full' : '');
+                  })
+                Text('model_cann_full - Qwen3-VL-2B 全28层 CANN NPU 多模态').fontSize(15).fontColor('#333')
+              }.width('100%').margin({ bottom: 8 })
+
+              Text('modelv2 / modelv3 / modelv4 / model_omc / model_cann_llm / model_cann_full 只能选一个；都不选时使用默认 model 目录')
                 .fontSize(13)
                 .fontColor('#666')
                 .width('100%')

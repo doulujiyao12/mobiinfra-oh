@@ -803,6 +803,7 @@ std::string GetCannPluginStatusJson() {
     std::ostringstream oss;
     oss << "{\"mnnPluginActive\":" << (active ? "true" : "false")
         << ",\"memoryReusePlan\":" << HarmonyCannPluginExecutor::getDeviceMemoryReusePlan()
+        << ",\"lazyGearMode\":" << (HarmonyCannPluginExecutor::getLazyGearMode() ? "true" : "false")
 #ifdef __OHOS__
         << ",\"ohos\":true"
 #else

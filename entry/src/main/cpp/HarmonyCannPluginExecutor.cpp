@@ -1,8 +1,6 @@
 //
 //  HarmonyCannPluginExecutor.cpp
-//  Production HarmonyOS NEXT NNRt + CANN Kit executor for MNN OpType_Plugin("CANN").
-//
-//  Link against: libneural_network_core.so, libhiai_foundation.so, libhilog_ndk.z.so
+//  Production HarmonyOS NEXT NNRt + CANNKit executor for MNN OpType_Plugin("CANN").
 //
 
 #include "HarmonyCannPluginExecutor.hpp"
@@ -11,92 +9,63 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
+#include <set>
+
+static int g_cannDeviceMemoryReusePlan = 2; // HIGH (matches HIAIModelManager default)
+static bool g_cannLazyGearMode         = true;
+
+void HarmonyCannPluginExecutor::setDeviceMemoryReusePlan(int plan) {
+    if (plan < 0 || plan > 2) {
+        plan = 2;
+    }
+    g_cannDeviceMemoryReusePlan = plan;
+}
+
+int HarmonyCannPluginExecutor::getDeviceMemoryReusePlan() {
+    return g_cannDeviceMemoryReusePlan;
+}
+
+void HarmonyCannPluginExecutor::setLazyGearMode(bool enabled) {
+    g_cannLazyGearMode = enabled;
+}
+
+bool HarmonyCannPluginExecutor::getLazyGearMode() {
+    return g_cannLazyGearMode;
+}
 
 #ifdef __OHOS__
-#include <CANNKit/hiai_helper.h>
-#include <CANNKit/hiai_options.h>
-#include <fcntl.h>
+#include <hiai_foundation/hiai_options.h>
 #include <hilog/log.h>
-#include <neural_network_runtime/neural_network_core.h>
-#include <sys/stat.h>
-#include <unistd.h>
+#include <neural_network_runtime/neural_network_runtime.h>
 
-#undef LOG_DOMAIN
-#define LOG_DOMAIN 0x0000
-#undef LOG_TAG
-#define LOG_TAG "CannPluginExec"
-#define CANN_LOGI(fmt, ...)                                                               \
-    do {                                                                                  \
-        OH_LOG_Print(LOG_APP, LOG_INFO, LOG_DOMAIN, LOG_TAG, fmt, ##__VA_ARGS__);         \
-    } while (0)
-#define CANN_LOGE(fmt, ...)                                                               \
-    do {                                                                                  \
-        OH_LOG_Print(LOG_APP, LOG_ERROR, LOG_DOMAIN, LOG_TAG, fmt, ##__VA_ARGS__);        \
-    } while (0)
-#endif
+#define CANN_LOG_DOMAIN 0x0001
+#define CANN_LOG_TAG "MNN_CANN"
+#define CANN_LOGI(...) OH_LOG_Print(LOG_APP, LOG_INFO, CANN_LOG_DOMAIN, CANN_LOG_TAG, __VA_ARGS__)
+#define CANN_LOGW(...) OH_LOG_Print(LOG_APP, LOG_WARN, CANN_LOG_DOMAIN, CANN_LOG_TAG, __VA_ARGS__)
+#define CANN_LOGE(...) OH_LOG_Print(LOG_APP, LOG_ERROR, CANN_LOG_DOMAIN, CANN_LOG_TAG, __VA_ARGS__)
 
 namespace {
 
-int g_cannDeviceMemoryReusePlan = 2; // HIAI_DEVICE_MEMORY_REUSE_PLAN_HIGH
-
-#ifdef __OHOS__
-bool hasSuffix(const std::string& full, const std::string& suffix) {
-    if (suffix.empty() || full.size() < suffix.size()) {
+bool readFileBytes(const std::string& path, std::vector<uint8_t>& out) {
+    std::ifstream ifs(path, std::ios::binary | std::ios::ate);
+    if (!ifs.good()) {
         return false;
     }
-    return full.compare(full.size() - suffix.size(), suffix.size(), suffix) == 0;
-}
-
-bool matchTensorName(const std::string& nnName, const std::string& specName) {
-    if (nnName.empty() || specName.empty()) {
+    const std::streamsize sz = ifs.tellg();
+    if (sz <= 0) {
         return false;
     }
-    if (nnName == specName) {
-        return true;
-    }
-    if (hasSuffix(nnName, "/" + specName) || hasSuffix(nnName, ":" + specName)) {
-        return true;
-    }
-    if (nnName == specName + ":0" || hasSuffix(nnName, "/" + specName + ":0")) {
-        return true;
-    }
-    return false;
+    out.resize(static_cast<size_t>(sz));
+    ifs.seekg(0, std::ios::beg);
+    return ifs.read(reinterpret_cast<char*>(out.data()), sz).good();
 }
 
 bool hasSiblingWeightFile(const std::string& omcPath) {
-    auto slash = omcPath.rfind('/');
-    if (slash == std::string::npos) {
-        return false;
-    }
-    std::string weightPath = omcPath.substr(0, slash) + "/SubGraph_0.weight";
-    struct stat st;
-    return ::stat(weightPath.c_str(), &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0;
-}
-
-bool readFileBytes(const std::string& path, std::vector<uint8_t>& out) {
-    int fd = ::open(path.c_str(), O_RDONLY);
-    if (fd < 0) {
-        return false;
-    }
-    off_t sz = ::lseek(fd, 0, SEEK_END);
-    if (sz <= 0) {
-        ::close(fd);
-        return false;
-    }
-    ::lseek(fd, 0, SEEK_SET);
-    out.resize(static_cast<size_t>(sz));
-    size_t total = 0;
-    while (total < out.size()) {
-        ssize_t n = ::read(fd, out.data() + total, out.size() - total);
-        if (n <= 0) {
-            ::close(fd);
-            out.clear();
-            return false;
-        }
-        total += static_cast<size_t>(n);
-    }
-    ::close(fd);
-    return true;
+    const size_t slash = omcPath.find_last_of("/\\");
+    const std::string dir = (slash == std::string::npos) ? "." : omcPath.substr(0, slash);
+    std::ifstream ifs(dir + "/SubGraph_0.weight", std::ios::binary);
+    return ifs.good();
 }
 
 int findSpecIndexForNnSlot(const std::string& nnName,
@@ -105,7 +74,21 @@ int findSpecIndexForNnSlot(const std::string& nnName,
                            const std::vector<bool>& used) {
     if (!nnName.empty()) {
         for (size_t i = 0; i < specs.size(); ++i) {
-            if (!used[i] && matchTensorName(nnName, specs[i].name)) {
+            if (!used[i] && specs[i].name == nnName) {
+                return static_cast<int>(i);
+            }
+        }
+        const size_t colon = nnName.find(':');
+        if (colon != std::string::npos) {
+            const std::string stripped = nnName.substr(0, colon);
+            for (size_t i = 0; i < specs.size(); ++i) {
+                if (!used[i] && specs[i].name == stripped) {
+                    return static_cast<int>(i);
+                }
+            }
+        }
+        for (size_t i = 0; i < specs.size(); ++i) {
+            if (!used[i] && !specs[i].name.empty() && nnName.find(specs[i].name) != std::string::npos) {
                 return static_cast<int>(i);
             }
         }
@@ -120,29 +103,16 @@ int findSpecIndexForNnSlot(const std::string& nnName,
     }
     return -1;
 }
-#endif
 
 } // namespace
-
-void HarmonyCannPluginExecutor::setDeviceMemoryReusePlan(int plan) {
-    if (plan < 0 || plan > 2) {
-        plan = 2;
-    }
-    g_cannDeviceMemoryReusePlan = plan;
-}
-
-int HarmonyCannPluginExecutor::getDeviceMemoryReusePlan() {
-    return g_cannDeviceMemoryReusePlan;
-}
-
-#ifdef __OHOS__
 
 bool HarmonyCannPluginExecutor::findHiaiDevice(size_t& outDeviceId) {
     const size_t* allDevices = nullptr;
     uint32_t deviceCount     = 0;
-    if (OH_NNDevice_GetAllDevicesID(&allDevices, &deviceCount) != OH_NN_SUCCESS || deviceCount == 0 ||
-        allDevices == nullptr) {
-        CANN_LOGE("OH_NNDevice_GetAllDevicesID failed");
+    OH_NN_ReturnCode ret     = OH_NNDevice_GetAllDevicesID(&allDevices, &deviceCount);
+    if (ret != OH_NN_SUCCESS || allDevices == nullptr || deviceCount == 0) {
+        CANN_LOGE("OH_NNDevice_GetAllDevicesID failed: ret=%{public}d count=%{public}u", static_cast<int>(ret),
+                  deviceCount);
         return false;
     }
     for (uint32_t i = 0; i < deviceCount; ++i) {
@@ -157,6 +127,10 @@ bool HarmonyCannPluginExecutor::findHiaiDevice(size_t& outDeviceId) {
     }
     CANN_LOGE("No HIAI_F device found among %{public}u NNRt devices", deviceCount);
     return false;
+}
+
+bool HarmonyCannPluginExecutor::isPersistentStateInput(int pluginInputIdx) const {
+    return mPersistentStateInputSet.find(pluginInputIdx) != mPersistentStateInputSet.end();
 }
 
 std::shared_ptr<MNN::plugin::CannBuffer> HarmonyCannPluginExecutor::allocBuffer(size_t bytes) {
@@ -181,12 +155,7 @@ std::shared_ptr<MNN::plugin::CannBuffer> HarmonyCannPluginExecutor::allocBuffer(
     });
 }
 
-OH_NNExecutor* HarmonyCannPluginExecutor::getOrLoadExecutor(const std::string& omcPath) {
-    auto it = mExecutorsByPath.find(omcPath);
-    if (it != mExecutorsByPath.end()) {
-        return it->second;
-    }
-
+OH_NNExecutor* HarmonyCannPluginExecutor::buildExecutorFromPath(const std::string& omcPath) {
     std::vector<uint8_t> fallbackBuf;
     OH_NNCompilation* comp = OH_NNCompilation_ConstructWithOfflineModelFile(omcPath.c_str());
     if (!comp && !hasSiblingWeightFile(omcPath)) {
@@ -243,10 +212,21 @@ OH_NNExecutor* HarmonyCannPluginExecutor::getOrLoadExecutor(const std::string& o
         return nullptr;
     }
 
-    std::printf("[CANN_PLUGIN] Loaded OMC executor: %s (reusePlan=%d)\n", omcPath.c_str(),
-                g_cannDeviceMemoryReusePlan);
+    std::printf("[CANN_PLUGIN] Loaded OMC executor: %s (reusePlan=%d lazy=%d)\n", omcPath.c_str(),
+                g_cannDeviceMemoryReusePlan, mUseLazyPerGear ? 1 : 0);
     std::fflush(stdout);
-    mExecutorsByPath[omcPath] = exec;
+    return exec;
+}
+
+OH_NNExecutor* HarmonyCannPluginExecutor::getOrLoadEagerExecutor(const std::string& omcPath) {
+    auto it = mExecutorsByPath.find(omcPath);
+    if (it != mExecutorsByPath.end()) {
+        return it->second;
+    }
+    OH_NNExecutor* exec = buildExecutorFromPath(omcPath);
+    if (exec) {
+        mExecutorsByPath[omcPath] = exec;
+    }
     return exec;
 }
 
@@ -255,6 +235,8 @@ NN_Tensor* HarmonyCannPluginExecutor::bindTensorFromDesc(
     int gearIndex,
     NN_TensorDesc* desc,
     const std::shared_ptr<MNN::plugin::CannBuffer>& buf,
+    bool isPersistentState,
+    bool isOutput,
     bool copyInitialHostData,
     bool forceDedicatedTensor,
     const std::string& label) {
@@ -264,23 +246,68 @@ NN_Tensor* HarmonyCannPluginExecutor::bindTensorFromDesc(
     size_t descBytes = 0;
     OH_NNTensorDesc_GetByteSize(desc, &descBytes);
 
-    // Check whether this CannBuffer was already bound for another gear (e.g.
-    // persistent `past_kv_mask` or `past_k/v` shared across decode & prefill).
+    // 1. In lazy per-gear mode, non-persistent external I/O and delta outputs keep
+    //    their stable host buffers (`buf->ptr`) so CannOmcPlugin's staging views never
+    //    dangle when a gear is evicted. We allocate a per-gear NN_Tensor and sync it.
+    if (mUseLazyPerGear && !isPersistentState) {
+        NN_Tensor* tensor = OH_NNTensor_Create(mDeviceId, desc);
+        if (!tensor) {
+            CANN_LOGE("OH_NNTensor_Create(lazy-io) failed for %{public}s (bytes=%{public}zu)", label.c_str(),
+                      descBytes);
+            return nullptr;
+        }
+        size_t actualBytes = 0;
+        OH_NNTensor_GetSize(tensor, &actualBytes);
+        const size_t effectiveBytes = actualBytes > 0 ? actualBytes : (descBytes > 0 ? descBytes : buf->bytes);
+
+        // If NNRt output (e.g. FP32 new_k/v vs initial FP16 allocation) is larger than
+        // buf->bytes, grow the host buffer cleanly so CannOmcPlugin sees exact bytes.
+        if (isOutput && effectiveBytes > buf->bytes && buf->native == nullptr && buf->fd < 0) {
+            void* newMem = nullptr;
+            if (posix_memalign(&newMem, 64, effectiveBytes) != 0 || newMem == nullptr) {
+                OH_NNTensor_Destroy(&tensor);
+                return nullptr;
+            }
+            ::memset(newMem, 0, effectiveBytes);
+            if (buf->ptr) {
+                free(buf->ptr);
+            }
+            buf->ptr   = newMem;
+            buf->bytes = effectiveBytes;
+            std::printf("[CANN_PLUGIN] INFO: lazy output '%s' buffer grown -> nnrt=%zu\n", label.c_str(),
+                        effectiveBytes);
+            std::fflush(stdout);
+        }
+
+        mGearOwnedTensors[gearIndex].push_back(tensor);
+        IoCopyBinding io;
+        io.hostBuf    = buf;
+        io.gearTensor = tensor;
+        io.bytes      = effectiveBytes;
+        if (isOutput) {
+            mGearOutputCopies[gearIndex].push_back(io);
+        } else {
+            mGearInputCopies[gearIndex].push_back(io);
+        }
+        return tensor;
+    }
+
+    // 2. Persistent state buffers (`past_kv_mask`, `past_k/v`) or eager-mode buffers:
+    //    Check whether this CannBuffer already owns a canonical ION NN_Tensor.
     auto it = mSharedTensors.find(buf.get());
     if (it != mSharedTensors.end() && (descBytes == 0 || it->second.bytes == descBytes)) {
-        // Case 1: Same single `--dynamic_dims` executor -> reuse exact NN_Tensor*
-        if (it->second.ownerExec == exec) {
+        // Case A: Same live executor (single `--dynamic_dims` `.omc`) -> reuse directly
+        if (it->second.ownerExec != nullptr && it->second.ownerExec == exec) {
             return it->second.tensor;
         }
-        // Case 2: Different per-gear OH_NNExecutor -> NEVER pass exec0's NN_Tensor*
-        // raw to exec1! First try zero-copy ION fd sharing via OH_NNTensor_CreateWithFd;
-        // if forceDedicatedTensor or CreateWithFd fails, allocate a dedicated NN_Tensor
-        // owned by exec1 and mirror-sync from canonicalBuf before execute(gearIndex).
+        // Case B: Different per-gear OH_NNExecutor (or reloaded executor after eviction) ->
+        //         First try zero-copy ION fd sharing via OH_NNTensor_CreateWithFd;
+        //         fall back to dedicated mirror tensor if forceDedicatedTensor or CreateWithFd fails.
         if (!forceDedicatedTensor && it->second.fd >= 0) {
             const size_t mapBytes = descBytes > 0 ? descBytes : it->second.bytes;
             NN_Tensor* fdTensor   = OH_NNTensor_CreateWithFd(mDeviceId, desc, it->second.fd, mapBytes, 0);
             if (fdTensor != nullptr) {
-                mOwnedTensors.push_back(fdTensor);
+                mGearOwnedTensors[gearIndex].push_back(fdTensor);
                 mGearUsesFdShare[gearIndex] = true;
                 return fdTensor;
             }
@@ -289,7 +316,6 @@ NN_Tensor* HarmonyCannPluginExecutor::bindTensorFromDesc(
             std::fflush(stdout);
         }
 
-        // Dedicated tensor with pre-execute mirror sync from canonical ION buffer
         NN_Tensor* mirrorTensor = OH_NNTensor_Create(mDeviceId, desc);
         if (!mirrorTensor) {
             CANN_LOGE("OH_NNTensor_Create(mirror) failed for %{public}s", label.c_str());
@@ -297,7 +323,7 @@ NN_Tensor* HarmonyCannPluginExecutor::bindTensorFromDesc(
         }
         size_t mirrorBytes = 0;
         OH_NNTensor_GetSize(mirrorTensor, &mirrorBytes);
-        mOwnedTensors.push_back(mirrorTensor);
+        mGearOwnedTensors[gearIndex].push_back(mirrorTensor);
         MirrorSync ms;
         ms.canonicalBuf = buf;
         ms.gearTensor   = mirrorTensor;
@@ -306,6 +332,7 @@ NN_Tensor* HarmonyCannPluginExecutor::bindTensorFromDesc(
         return mirrorTensor;
     }
 
+    // First-time canonical ION tensor creation for this CannBuffer
     NN_Tensor* tensor = nullptr;
     if (buf->fd >= 0) {
         const size_t mapBytes = descBytes > 0 ? descBytes : buf->bytes;
@@ -333,7 +360,8 @@ NN_Tensor* HarmonyCannPluginExecutor::bindTensorFromDesc(
         tensorFd = -1;
     }
 
-    mOwnedTensors.push_back(tensor);
+    // Canonical persistent tensors live in mPersistentTensors (never destroyed on gear eviction)
+    mPersistentTensors.push_back(tensor);
     if (buf->fd < 0 && buf->native == nullptr) {
         void* nnData = OH_NNTensor_GetDataBuffer(tensor);
         if (nnData) {
@@ -342,88 +370,125 @@ NN_Tensor* HarmonyCannPluginExecutor::bindTensorFromDesc(
                 if (copyInitialHostData && buf->bytes > 0 && effectiveBytes > 0) {
                     const size_t copyN = std::min(buf->bytes, effectiveBytes);
                     ::memcpy(nnData, buf->ptr, copyN);
+                    if (effectiveBytes > copyN) {
+                        ::memset(static_cast<uint8_t*>(nnData) + copyN, 0, effectiveBytes - copyN);
+                    }
                 }
                 free(buf->ptr);
             }
             buf->ptr    = nnData;
             buf->bytes  = effectiveBytes;
+            buf->fd     = tensorFd;
             buf->native = tensor;
         }
     }
 
-    CachedTensor cached;
-    cached.ownerExec          = exec;
-    cached.tensor             = tensor;
-    cached.bytes              = actualBytes > 0 ? actualBytes : buf->bytes;
-    cached.fd                 = tensorFd;
-    mSharedTensors[buf.get()] = cached;
+    CachedTensor ct;
+    ct.ownerExec            = exec;
+    ct.tensor               = tensor;
+    ct.bytes                = actualBytes > 0 ? actualBytes : descBytes;
+    ct.fd                   = tensorFd;
+    mSharedTensors[buf.get()] = ct;
     return tensor;
 }
 
 bool HarmonyCannPluginExecutor::loadModel(const MNN::plugin::CannModelLoadConfig& config) {
     unload();
     mConfig = config;
+    if (mConfig.gears.empty()) {
+        CANN_LOGE("CannModelLoadConfig has zero gears");
+        return false;
+    }
     if (!findHiaiDevice(mDeviceId)) {
         return false;
     }
-    const size_t numGears = config.gears.size();
-    mGearExecutors.resize(numGears, nullptr);
-    for (size_t g = 0; g < numGears; ++g) {
-        const std::string path = config.gears[g].omcPath.empty() ? config.omcPath : config.gears[g].omcPath;
-        if (path.empty()) {
+
+    mPersistentStateInputSet.clear();
+    if (mConfig.maskInputIndex >= 0) {
+        mPersistentStateInputSet.insert(mConfig.maskInputIndex);
+    }
+    for (int32_t idx : mConfig.stateInputIndices) {
+        if (idx >= 0) {
+            mPersistentStateInputSet.insert(idx);
+        }
+    }
+
+    const size_t nGears = mConfig.gears.size();
+    std::set<std::string> distinctPaths;
+    for (size_t g = 0; g < nGears; ++g) {
+        const std::string& p = !mConfig.gears[g].omcPath.empty() ? mConfig.gears[g].omcPath : mConfig.omcPath;
+        if (p.empty()) {
             CANN_LOGE("Gear %{public}zu has empty omcPath", g);
-            unload();
             return false;
         }
-        OH_NNExecutor* exec = getOrLoadExecutor(path);
+        distinctPaths.insert(p);
+    }
+
+    // Activate lazy per-gear eviction when configured AND multiple distinct `.omc` files exist
+    mUseLazyPerGear = g_cannLazyGearMode && (distinctPaths.size() > 1);
+    mActiveLazyGear = -1;
+
+    mGearExecutors.assign(nGears, nullptr);
+    mGearOwnedTensors.assign(nGears, {});
+    mGearInputs.assign(nGears, {});
+    mGearOutputs.assign(nGears, {});
+    mBoundInputBufs.assign(nGears, {});
+    mBoundOutputBufs.assign(nGears, {});
+    mGearMirrorInputs.assign(nGears, {});
+    mGearInputCopies.assign(nGears, {});
+    mGearOutputCopies.assign(nGears, {});
+    mGearUsesFdShare.assign(nGears, false);
+    mGearTriedDedicatedFallback.assign(nGears, false);
+
+    if (mUseLazyPerGear) {
+        std::printf("[CANN_PLUGIN] Configured lazy per-gear mode (%zu gears, %zu distinct OMCs)\n", nGears,
+                    distinctPaths.size());
+        std::fflush(stdout);
+        return true;
+    }
+
+    // Eager mode (single `--dynamic_dims` OMC or lazy disabled): load all executors up front
+    for (size_t g = 0; g < nGears; ++g) {
+        const std::string& p = !mConfig.gears[g].omcPath.empty() ? mConfig.gears[g].omcPath : mConfig.omcPath;
+        OH_NNExecutor* exec  = getOrLoadEagerExecutor(p);
         if (!exec) {
             unload();
             return false;
         }
         mGearExecutors[g] = exec;
     }
-    mGearInputs.resize(numGears);
-    mGearOutputs.resize(numGears);
-    mBoundInputBufs.resize(numGears);
-    mBoundOutputBufs.resize(numGears);
-    mGearMirrorInputs.resize(numGears);
-    mGearUsesFdShare.assign(numGears, false);
-    mGearTriedDedicatedFallback.assign(numGears, false);
     return true;
 }
 
-bool HarmonyCannPluginExecutor::bindGearBuffers(
-    int gearIndex,
-    const std::vector<std::shared_ptr<MNN::plugin::CannBuffer>>& inputs,
-    const std::vector<std::shared_ptr<MNN::plugin::CannBuffer>>& outputs) {
-    if (gearIndex < 0 || gearIndex >= static_cast<int>(mConfig.gears.size()) ||
-        mGearExecutors[gearIndex] == nullptr) {
+bool HarmonyCannPluginExecutor::bindGearInternal(int gearIndex, OH_NNExecutor* exec) {
+    if (!exec || gearIndex < 0 || gearIndex >= static_cast<int>(mConfig.gears.size())) {
         return false;
     }
-    OH_NNExecutor* exec = mGearExecutors[gearIndex];
     const auto& gear    = mConfig.gears[gearIndex];
+    const auto& inputs  = mBoundInputBufs[gearIndex];
+    const auto& outputs = mBoundOutputBufs[gearIndex];
 
     size_t nnInCount  = 0;
     size_t nnOutCount = 0;
     if (OH_NNExecutor_GetInputCount(exec, &nnInCount) != OH_NN_SUCCESS ||
         OH_NNExecutor_GetOutputCount(exec, &nnOutCount) != OH_NN_SUCCESS) {
-        CANN_LOGE("GetInputCount/GetOutputCount failed for gear %{public}d", gearIndex);
+        CANN_LOGE("Failed to query executor I/O counts for gear %{public}d", gearIndex);
         return false;
     }
-    if (nnInCount != inputs.size() || nnOutCount != outputs.size() ||
-        inputs.size() != gear.inputSpecs.size() || outputs.size() != gear.outputSpecs.size()) {
-        CANN_LOGE("IO count mismatch on gear %{public}d: nnrt(%zu,%zu) vs plugin(%zu,%zu)", gearIndex, nnInCount,
-                  nnOutCount, inputs.size(), outputs.size());
-        std::printf("[CANN_PLUGIN] ERROR: IO count mismatch gear=%d nnrt=(%zu,%zu) plugin=(%zu,%zu)\n", gearIndex,
+    if (nnInCount != inputs.size() || nnOutCount != outputs.size()) {
+        CANN_LOGE("Gear %{public}d I/O count mismatch: nnrt=(%{public}zu,%{public}zu) plugin=(%{public}zu,%{public}zu)",
+                  gearIndex, nnInCount, nnOutCount, inputs.size(), outputs.size());
+        std::printf("[CANN_PLUGIN] ERROR: Gear %d I/O count mismatch nnrt=(%zu,%zu) plugin=(%zu,%zu)\n", gearIndex,
                     nnInCount, nnOutCount, inputs.size(), outputs.size());
         std::fflush(stdout);
         return false;
     }
 
-    mBoundInputBufs[gearIndex]  = inputs;
-    mBoundOutputBufs[gearIndex] = outputs;
     mGearMirrorInputs[gearIndex].clear();
-    mGearUsesFdShare[gearIndex] = false;
+    mGearInputCopies[gearIndex].clear();
+    mGearOutputCopies[gearIndex].clear();
+    mGearUsesFdShare[gearIndex]            = false;
+    mGearTriedDedicatedFallback[gearIndex] = false;
 
     mGearInputs[gearIndex].assign(nnInCount, nullptr);
     std::vector<bool> inUsed(inputs.size(), false);
@@ -443,8 +508,9 @@ bool HarmonyCannPluginExecutor::bindGearBuffers(
             return false;
         }
         inUsed[pIdx] = true;
-        NN_Tensor* t = bindTensorFromDesc(exec, gearIndex, desc, inputs[pIdx], /*copyInitialHostData=*/true,
-                                          /*forceDedicatedTensor=*/false,
+        const bool isPersistent = isPersistentStateInput(pIdx);
+        NN_Tensor* t = bindTensorFromDesc(exec, gearIndex, desc, inputs[pIdx], isPersistent, /*isOutput=*/false,
+                                          /*copyInitialHostData=*/true, /*forceDedicatedTensor=*/false,
                                           nnName.empty() ? gear.inputSpecs[pIdx].name : nnName);
         OH_NNTensorDesc_Destroy(&desc);
         if (!t) {
@@ -471,7 +537,8 @@ bool HarmonyCannPluginExecutor::bindGearBuffers(
             return false;
         }
         outUsed[pIdx] = true;
-        NN_Tensor* t  = bindTensorFromDesc(exec, gearIndex, desc, outputs[pIdx], /*copyInitialHostData=*/false,
+        NN_Tensor* t  = bindTensorFromDesc(exec, gearIndex, desc, outputs[pIdx], /*isPersistentState=*/false,
+                                           /*isOutput=*/true, /*copyInitialHostData=*/false,
                                            /*forceDedicatedTensor=*/false,
                                            nnName.empty() ? gear.outputSpecs[pIdx].name : nnName);
         OH_NNTensorDesc_Destroy(&desc);
@@ -481,10 +548,92 @@ bool HarmonyCannPluginExecutor::bindGearBuffers(
         mGearOutputs[gearIndex][nnIdx] = t;
     }
 
-    std::printf("[CANN_PLUGIN] Bound gear %d (seq=%d): in=%zu out=%zu fdShare=%d mirrorSync=%zu ownedTensors=%zu\n",
-                gearIndex, gear.seqLen, nnInCount, nnOutCount, mGearUsesFdShare[gearIndex] ? 1 : 0,
-                mGearMirrorInputs[gearIndex].size(), mOwnedTensors.size());
+    std::printf("[CANN_PLUGIN] Bound gear %d (seq=%d lazy=%d): in=%zu out=%zu fdShare=%d mirror=%zu ioCopy=(%zu,%zu) persistent=%zu\n",
+                gearIndex, gear.seqLen, mUseLazyPerGear ? 1 : 0, nnInCount, nnOutCount,
+                mGearUsesFdShare[gearIndex] ? 1 : 0, mGearMirrorInputs[gearIndex].size(),
+                mGearInputCopies[gearIndex].size(), mGearOutputCopies[gearIndex].size(),
+                mPersistentTensors.size());
     std::fflush(stdout);
+    return true;
+}
+
+bool HarmonyCannPluginExecutor::bindGearBuffers(
+    int gearIndex,
+    const std::vector<std::shared_ptr<MNN::plugin::CannBuffer>>& inputs,
+    const std::vector<std::shared_ptr<MNN::plugin::CannBuffer>>& outputs) {
+    if (gearIndex < 0 || gearIndex >= static_cast<int>(mConfig.gears.size())) {
+        return false;
+    }
+    mBoundInputBufs[gearIndex]  = inputs;
+    mBoundOutputBufs[gearIndex] = outputs;
+
+    if (mUseLazyPerGear) {
+        // Defer OH_NNExecutor construction & NN_Tensor binding until first execute(gearIndex)
+        return true;
+    }
+    return bindGearInternal(gearIndex, mGearExecutors[gearIndex]);
+}
+
+void HarmonyCannPluginExecutor::evictLazyGear(int gearIndex) {
+    if (gearIndex < 0 || gearIndex >= static_cast<int>(mGearExecutors.size())) {
+        return;
+    }
+    // Destroy gear-local NN_Tensors first (persistent KV tensors stay alive!)
+    for (NN_Tensor* t : mGearOwnedTensors[gearIndex]) {
+        if (t) {
+            OH_NNTensor_Destroy(&t);
+        }
+    }
+    mGearOwnedTensors[gearIndex].clear();
+    mGearInputs[gearIndex].clear();
+    mGearOutputs[gearIndex].clear();
+    mGearMirrorInputs[gearIndex].clear();
+    mGearInputCopies[gearIndex].clear();
+    mGearOutputCopies[gearIndex].clear();
+    mGearUsesFdShare[gearIndex]            = false;
+    mGearTriedDedicatedFallback[gearIndex] = false;
+
+    OH_NNExecutor* oldExec = mGearExecutors[gearIndex];
+    if (oldExec) {
+        // Prevent pointer-reuse ABA on any persistent tensor that originally came from oldExec
+        for (auto& kv : mSharedTensors) {
+            if (kv.second.ownerExec == oldExec) {
+                kv.second.ownerExec = nullptr;
+            }
+        }
+        OH_NNExecutor_Destroy(&oldExec);
+        mGearExecutors[gearIndex] = nullptr;
+        std::printf("[CANN_PLUGIN] Evicted inactive gear %d (seq=%d) to reclaim NPU weight memory\n",
+                    gearIndex, mConfig.gears[gearIndex].seqLen);
+        std::fflush(stdout);
+    }
+    if (mActiveLazyGear == gearIndex) {
+        mActiveLazyGear = -1;
+    }
+}
+
+bool HarmonyCannPluginExecutor::ensureLazyGearLoaded(int gearIndex) {
+    if (!mUseLazyPerGear) {
+        return mGearExecutors[gearIndex] != nullptr;
+    }
+    if (mActiveLazyGear == gearIndex && mGearExecutors[gearIndex] != nullptr) {
+        return true;
+    }
+    if (mActiveLazyGear >= 0) {
+        evictLazyGear(mActiveLazyGear);
+    }
+    const std::string& p =
+        !mConfig.gears[gearIndex].omcPath.empty() ? mConfig.gears[gearIndex].omcPath : mConfig.omcPath;
+    OH_NNExecutor* exec = buildExecutorFromPath(p);
+    if (!exec) {
+        return false;
+    }
+    mGearExecutors[gearIndex] = exec;
+    if (!bindGearInternal(gearIndex, exec)) {
+        evictLazyGear(gearIndex);
+        return false;
+    }
+    mActiveLazyGear = gearIndex;
     return true;
 }
 
@@ -515,8 +664,9 @@ bool HarmonyCannPluginExecutor::rebuildGearWithDedicatedSharedTensors(int gearIn
         inUsed[pIdx] = true;
         auto it      = mSharedTensors.find(inputs[pIdx].get());
         if (it != mSharedTensors.end() && it->second.ownerExec != exec) {
-            NN_Tensor* t = bindTensorFromDesc(exec, gearIndex, desc, inputs[pIdx], /*copyInitialHostData=*/true,
-                                              /*forceDedicatedTensor=*/true,
+            NN_Tensor* t = bindTensorFromDesc(exec, gearIndex, desc, inputs[pIdx],
+                                              /*isPersistentState=*/true, /*isOutput=*/false,
+                                              /*copyInitialHostData=*/true, /*forceDedicatedTensor=*/true,
                                               nnName.empty() ? gear.inputSpecs[pIdx].name : nnName);
             OH_NNTensorDesc_Destroy(&desc);
             if (!t) {
@@ -534,11 +684,23 @@ bool HarmonyCannPluginExecutor::rebuildGearWithDedicatedSharedTensors(int gearIn
 }
 
 bool HarmonyCannPluginExecutor::execute(int gearIndex) {
-    if (gearIndex < 0 || gearIndex >= static_cast<int>(mGearExecutors.size()) ||
-        mGearExecutors[gearIndex] == nullptr) {
+    if (gearIndex < 0 || gearIndex >= static_cast<int>(mGearExecutors.size())) {
         return false;
     }
-    auto syncMirrors = [&]() {
+    if (!ensureLazyGearLoaded(gearIndex)) {
+        return false;
+    }
+
+    auto syncInputs = [&]() {
+        for (const auto& io : mGearInputCopies[gearIndex]) {
+            if (io.hostBuf && io.hostBuf->ptr && io.gearTensor) {
+                void* dst = OH_NNTensor_GetDataBuffer(io.gearTensor);
+                if (dst && io.bytes > 0) {
+                    const size_t n = std::min(io.bytes, io.hostBuf->bytes);
+                    ::memcpy(dst, io.hostBuf->ptr, n);
+                }
+            }
+        }
         for (const auto& ms : mGearMirrorInputs[gearIndex]) {
             if (ms.canonicalBuf && ms.canonicalBuf->ptr && ms.gearTensor) {
                 void* dst = OH_NNTensor_GetDataBuffer(ms.gearTensor);
@@ -550,7 +712,7 @@ bool HarmonyCannPluginExecutor::execute(int gearIndex) {
         }
     };
 
-    syncMirrors();
+    syncInputs();
     auto& ins            = mGearInputs[gearIndex];
     auto& outs           = mGearOutputs[gearIndex];
     OH_NN_ReturnCode ret = OH_NNExecutor_RunSync(mGearExecutors[gearIndex], ins.data(), ins.size(), outs.data(),
@@ -561,7 +723,7 @@ bool HarmonyCannPluginExecutor::execute(int gearIndex) {
                     gearIndex, static_cast<int>(ret));
         std::fflush(stdout);
         if (rebuildGearWithDedicatedSharedTensors(gearIndex)) {
-            syncMirrors();
+            syncInputs();
             ret = OH_NNExecutor_RunSync(mGearExecutors[gearIndex], ins.data(), ins.size(), outs.data(), outs.size());
         }
     }
@@ -571,31 +733,63 @@ bool HarmonyCannPluginExecutor::execute(int gearIndex) {
         std::fflush(stdout);
         return false;
     }
+
+    for (const auto& io : mGearOutputCopies[gearIndex]) {
+        if (io.hostBuf && io.hostBuf->ptr && io.gearTensor) {
+            void* src = OH_NNTensor_GetDataBuffer(io.gearTensor);
+            if (src && io.bytes > 0) {
+                const size_t n = std::min(io.bytes, io.hostBuf->bytes);
+                ::memcpy(io.hostBuf->ptr, src, n);
+            }
+        }
+    }
     return true;
 }
 
 void HarmonyCannPluginExecutor::unload() {
-    for (NN_Tensor* t : mOwnedTensors) {
+    for (size_t g = 0; g < mGearOwnedTensors.size(); ++g) {
+        for (NN_Tensor* t : mGearOwnedTensors[g]) {
+            if (t) {
+                OH_NNTensor_Destroy(&t);
+            }
+        }
+    }
+    mGearOwnedTensors.clear();
+
+    for (NN_Tensor* t : mPersistentTensors) {
         if (t) {
             OH_NNTensor_Destroy(&t);
         }
     }
-    mOwnedTensors.clear();
+    mPersistentTensors.clear();
     mSharedTensors.clear();
     mGearInputs.clear();
     mGearOutputs.clear();
     mBoundInputBufs.clear();
     mBoundOutputBufs.clear();
     mGearMirrorInputs.clear();
+    mGearInputCopies.clear();
+    mGearOutputCopies.clear();
     mGearUsesFdShare.clear();
     mGearTriedDedicatedFallback.clear();
+
+    if (mUseLazyPerGear) {
+        for (OH_NNExecutor*& exec : mGearExecutors) {
+            if (exec) {
+                OH_NNExecutor_Destroy(&exec);
+            }
+        }
+    }
     mGearExecutors.clear();
+
     for (auto& kv : mExecutorsByPath) {
         if (kv.second) {
             OH_NNExecutor_Destroy(&kv.second);
         }
     }
     mExecutorsByPath.clear();
+    mActiveLazyGear = -1;
+    mUseLazyPerGear = false;
 }
 
 #else
