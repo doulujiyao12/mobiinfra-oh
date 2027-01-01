@@ -179,6 +179,17 @@ test('legacy imported folders and completed downloads remain usable; empty confi
   }
 });
 
+test('PC-NPU diagnostics isolate the latest model session and omit prompts and local paths', () => {
+  const summary = pc.pcNpuDiagnostics([
+    '[PC-NPU] load runtime=old', '[PC-NPU] probe=old ok', 'irrelevant app message',
+    '[PC-NPU] load runtime=x90-resident-v2', 'chat: private', '[PC-NPU] graph_failed=p0a path=/private/p0a/model.omc',
+    '[PC-NPU] retry failed=p0a next_prefill_rows=4', '[PC-NPU] done rows=4 graph_loads=0 cache_hits=8'
+  ].join('\n'));
+  assert.match(summary, /next_prefill_rows=4/);
+  assert.match(summary, /cache_hits=8/);
+  assert.doesNotMatch(summary, /private|old|irrelevant/);
+  assert.equal(pc.pcNpuDiagnostics('no pc data'), '');
+});
 test('PC-NPU is PC-only, restores the previous selection and does not change phone modes', () => {
   const app = probe(), repo = modelConfigExports.PC_NPU_REPO;
   let unloads = 0;

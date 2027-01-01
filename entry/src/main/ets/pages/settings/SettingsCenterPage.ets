@@ -1,4 +1,6 @@
-import { isPcNpuDevice } from '../../utils/PcNpu';
+import { isPcNpuDevice, pcNpuDiagnostics } from '../../utils/PcNpu';
+import { pasteboard } from '@kit.BasicServicesKit';
+import native from 'libentry.so';
 import { AppTheme } from '../../utils/AppTheme';
 import { StartupSourceSync, STARTUP_SOURCE_SYNC_ENABLED_KEY } from '../../utils/StartupSourceSync';
 import { CalendarMemoryPanel } from '../../components/CalendarMemoryPanel';
@@ -452,6 +454,22 @@ export struct SettingsCenterPage {
         action();
       }
     }).catch(() => {});
+  }
+
+  private async copyPcNpuDiagnostics(): Promise<void> {
+    if (!this.debugEnabled || this.localNpuExecutionMode !== 'pc_npu') { return; }
+    try {
+      let summary = pcNpuDiagnostics(native.getLogs());
+      if (summary.length === 0) {
+        showToastSafely('请保持 Debug 开启，先用 PC-NPU 发送一次消息', 2400);
+        return;
+      }
+      await pasteboard.getSystemPasteboard().setData(
+        pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, summary));
+      showToastSafely('已复制 PC-NPU 运行日志和系统版本', 1800);
+    } catch (e) {
+      showToastSafely('复制失败，请查看 Runtime Logs 中的 Native 日志', 2400);
+    }
   }
 
   private selectLocalNpuExecutionMode(mode: string): void {
@@ -1474,6 +1492,11 @@ export struct SettingsCenterPage {
         if (this.localNpuExecutionMode === 'pc_npu') {
           Text('仅限麒麟 X90。请下载推荐模型 Qwen3.5-2B W4A8（约 3.49 GB），支持单图对话和投机解码。')
             .fontSize(13).fontColor($r('app.color.ui_text_secondary')).width('100%')
+          if (this.debugEnabled) {
+            Button('复制 PC-NPU 诊断日志')
+              .width('100%').height(SETTINGS_BUTTON_HEIGHT).fontSize(14)
+              .onClick(async (): Promise<void> => { await this.copyPcNpuDiagnostics(); })
+          }
         }
       }
     }.width('100%').padding(16)
