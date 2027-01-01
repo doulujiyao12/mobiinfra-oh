@@ -115,7 +115,7 @@ test('a send discovering a directory change stops before submission and requires
 test('registering a moved session reconciles before acquiring its own registration lock', async t => {
   const f = await fixture(t); const task = await f.core.history.read('original'); moveThread(f);
   const result = await f.core.history.resume(task.id, { requestId: randomUUID(), workspaceId: 'new-chat',
-    model: 'test', mode: 'workspace-write', approvalMode: 'ask' });
+    model: 'test', mode: 'workspace-write', approvalMode: 'auto' });
   assert.equal(result, task); assert.equal(result.workspaceId, 'new-chat');
   assert.equal(f.ipc.calls.some(call => call.method === 'thread-follower-start-turn'), false);
   assert.equal(f.core.locks.has(task.id), false);

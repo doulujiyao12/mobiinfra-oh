@@ -148,7 +148,7 @@ const kitMocks = {
 function load(relative) {
   const filename = path.resolve(root, relative.endsWith('.ets') ? relative : relative + '.ets').replaceAll('\\', '/');
   if (cache.has(filename)) return cache.get(filename);
-  if (/\/(AppTheme|AppHeader|FrostedPage|MarkdownView|CodexMarkdownView|CodexApprovalCard|CodexConnectionViews|CodexChatViews|CodexArtifactCard)\.ets$/.test(filename)) return {};
+  if (/\/(AppTheme|AppHeader|FrostedPage|MarkdownView|CodexMarkdownView|CodexApprovalCard|CodexConnectionViews|CodexChatViews|CodexArtifactCard|CodexDelegationDialog|CodexSelectionDialog)\.ets$/.test(filename)) return {};
   if (filename.endsWith('/chat/ChatPageTypes.ets')) return { chatPageBackgroundColor: () => '#FFFFFF' };
   let source = fs.readFileSync(filename, 'utf8');
   if (filename.endsWith('/CodexPage.ets')) {
@@ -169,6 +169,7 @@ function load(relative) {
   clearTimeout: dummy, setInterval: () => 1, clearInterval: dummy, Scroller,
   Component: dummy, State: decorator, Prop: decorator, Link: decorator, Watch: decorator, StorageProp: decorator,
   canIUse: () => true,
+  PersistentStorage: { persistProp: (key, value) => { if (!appStorage.has(key)) appStorage.set(key, value); } },
   AppStorage: { get: k => appStorage.get(k), setOrCreate: (k, v) => appStorage.set(k, v) } };
   vm.runInNewContext(compiled.outputText, context, { filename });
   cache.set(filename, module.exports);
@@ -581,8 +582,10 @@ async function main() {
   assert.deepEqual(historyIds(), [], 'a disconnected computer cannot repopulate the cache');
   assert.equal(historyPage.computerHistoryLoad, historyLoad.Idle);
 
+  page.permissionSettingsSupported = true;
   await page.selectTask('pc-original', true);
   assert.equal(page.task.external, true); assert.equal(page.mode, 'read-only');
+  assert.equal(page.approvalMode, 'auto');
   await page.poll(); // An external preview must not poll the bridge-owned task route.
   await page.loadOlderHistory();
   assert.equal(page.taskItems().length, 2); assert.equal(page.taskItems()[0].text, 'earlier');
@@ -591,8 +594,9 @@ async function main() {
     if (route.endsWith('/resume')) {
       resumeAttempts++; resumeRequests.push(body.requestId);
       assert.equal(body.mode, 'read-only');
+      assert.equal(body.approvalMode, 'auto');
       if (resumeAttempts === 1) throw new Error('Lost resume response');
-      return { task: { ...pcHistory, external: false, sharedThread: true, status: 'idle' } };
+      return { task: { ...pcHistory, external: false, sharedThread: true, status: 'idle', approvalMode: 'auto' } };
     }
     if (route === '/v1/tasks/pc-original/turns') {
       turns.push(body.requestId);
@@ -668,7 +672,7 @@ async function main() {
   page.client.call = async route => { updateRoute = route; return new Promise(resolve => { resolveUpdate = resolve; }); };
   const updating = page.poll();
   assert.match(updateRoute, /waitMs=12000/);
-  page.newTask(); assert.equal(page.mode, 'workspace-write'); assert.equal(page.approvalMode, 'ask');
+  page.newTask(); assert.equal(page.mode, 'workspace-write'); assert.equal(page.approvalMode, 'auto');
   resolveUpdate({ task: { ...pcHistory, external: false, status: 'running', revision: 20 } }); await updating;
   assert.equal(page.task, null, 'leaving a session discards its delayed status response');
   assert.equal(page.networkText, '', 'cancelled updates do not create a network-failure banner');

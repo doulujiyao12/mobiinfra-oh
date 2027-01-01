@@ -169,7 +169,7 @@ export class CodexHistory {
     const next = cursorValue(result.nextCursor);
     const model = this.core.models.find(item => item.model === thread.model) || this.core.models.find(item => item.isDefault) || this.core.models[0];
     const effort = model.supportedReasoningEfforts?.some(item => item.reasoningEffort === thread.reasoningEffort) ? thread.reasoningEffort : model.defaultReasoningEffort || '';
-    return { id, title: title(thread), workspaceId: workspace.id, model: model.model, effort, mode: 'workspace-write', approvalMode: 'ask',
+    return { id, title: title(thread), workspaceId: workspace.id, model: model.model, effort, ...executionSettings({}),
       status: 'history', turnId: '', items, approvals: [], artifacts: [], artifactWarning: '', revision: 0,
       updatedAt: updatedAt(thread), error: '', external: true,
       historyCursor: next ? mode + ':' + next : '', truncated: clipped };
@@ -184,7 +184,6 @@ export class CodexHistory {
     this.core.requireReady();
     if (!validId(id) || !validId(body.requestId) || body.requestId.length < 16) throw new BridgeError(400, 'requestId required');
     this.core.model(body.model, body.effort);
-    const settings = executionSettings(body);
     // Registration does not load the thread or start inference. A fresh native
     // executor acquires the original writer lock at each turn/start.
     const cached = this.core.tasks.get(id);
@@ -195,6 +194,7 @@ export class CodexHistory {
       const { workspace } = await this.metadata(id);
       if (workspace.id !== body.workspaceId) throw unavailable();
       const existing = this.core.tasks.get(id);
+      const settings = executionSettings(body, existing);
       if (existing) {
         if (!existing.sharedThread || existing.mode !== settings.mode || (existing.approvalMode || 'ask') !== settings.approvalMode || existing.workspaceId !== body.workspaceId) {
           throw new BridgeError(409, '此会话已按其他权限接入，请刷新后按当前配置继续');
@@ -247,7 +247,7 @@ export class CodexHistory {
         throw new BridgeError(502, '导入响应或执行权限不匹配，请在电脑检查会话');
       }
       const task = { id: result.thread.id, title: title(thread), workspaceId: workspace.id, cwd: workspace.path,
-        model: body.model, effort: body.effort || '', mode: body.mode, status: 'idle', turnId: '', items: [],
+        model: body.model, effort: body.effort || '', mode: body.mode, approvalMode: 'ask', status: 'idle', turnId: '', items: [],
         approvals: [], artifacts: [], artifactWarning: '', updatedAt: Date.now(), revision: 0, error: '',
         sourceThreadId: id, forkRequestId: body.requestId, forkFingerprint: fingerprint };
       request.state = 'completed';

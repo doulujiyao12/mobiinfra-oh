@@ -19,6 +19,7 @@ export interface CodexConnection { origin: string; token: string; caCertificate?
 export interface CodexSavedConnection { id: string; name: string; origin: string; updatedAt: number; }
 export enum CodexScreen { Connections = 0, Setup = 1, Workspace = 2 }
 export const CODEX_PAIRING_PREFIX: string = 'CLAWMATE-CODEX-PAIR:';
+export const CODEX_DEFAULT_APPROVAL_MODE: string = 'auto';
 export function codexConnectionLabel(origin: string): string { return origin.replace(/^https:\/\//, ''); }
 export interface CodexPairingBundle {
   type: string;

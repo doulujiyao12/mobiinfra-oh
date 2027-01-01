@@ -79,7 +79,7 @@ export const CODEX_DESKTOP_SHARING_HELP: string = '请先在电脑确认当前�
 
 const DESKTOP_NOTES: string[] = [
   CODEX_PAIRING_NOTE,
-  '新任务默认允许工作目录内修改，并在需要时请求批准。可在会话右上角设置改为只读分析；完全访问需要主动选择。',
+  '新任务默认「允许工作目录内修改」和「帮我批准」。可在会话右上角切换文件访问范围和批准方式。',
   '左上角菜单 → 电脑会话，可查看已授权项目的已有会话。实时共享需要原 Codex 后台在线且协议兼容；仅登录同一账号不会同步另一台电脑的历史。',
   '连接超时先确认电脑在线、服务已启动、手机能访问所选地址，可信网络的防火墙允许该端口。跨网络请先完成 Tailscale 组网。IP 变化后，空闲时重启服务并重新配对。',
   '窗口关闭时选择「隐藏窗口」可保留连接；选择「关闭应用」、休眠或关机会中断连接。升级前先结束任务并退出旧版，已有配置与配对数据会保留。'
@@ -146,14 +146,18 @@ function linuxGuide(): CodexGuide {
       { title: '导出一次性配对信息', body: '将下方示例 100.101.102.103 替换为 status 中服务器本机的 Tailscale IPv4；同一 Wi-Fi 可用局域网 IP。这里填写服务器地址，不是手机地址。', command:
         './bin/clawmate-codex pair --origin https://100.101.102.103:8787 --output phone.clawmate-codex-pair.json\ncat phone.clawmate-codex-pair.json' },
       { title: '手机完成配对', body: '复制上一步输出的完整 JSON，手机打开 Codex → 创建连接 → 粘贴配对信息，粘贴后连接。也可把配对文件安全传到自己的手机，再「导入配对文件」。过期则重新运行 pair。', command: '' },
+      { title: '共享终端会话（可选）', body: '要在手机和终端接续同一会话，请另开终端，进入连接器已授权的项目目录。使用同一 Linux 用户和同一 CODEX_HOME，运行以下命令。看到后台版本后继续。', command:
+        'codex app-server daemon start\ncodex app-server daemon version' },
+      { title: '打开同一会话', body: '运行下方命令选择已有会话。unix:// 连接本机共享后台。若原会话由独立终端独占，先等当前一轮完成，再正常退出原会话。手机进入「Codex → 电脑会话」选择同一条，看到「与电脑实时共享当前会话」即可确认接入。', command:
+        'codex resume --remote unix://\n# 已知会话 ID：codex resume --remote unix:// 会话ID\n# 新建共享会话：codex --remote unix://' },
       { title: '开始任务与维护', body: '手机选择项目并发送任务。用 devices 查看已配对设备；stop 在任务执行或待审批时会拒绝停服，先在手机结束任务。quit 会退出后台并中断独立任务。仅关闭 SSH 窗口不会主动停止已经启动的后台。', command:
         './bin/clawmate-codex status\n./bin/clawmate-codex devices\n# 空闲时停止连接服务\n./bin/clawmate-codex stop\n# 确认要退出后台时\n./bin/clawmate-codex quit' }
     ],
     notes: [CODEX_PAIRING_NOTE,
       'Codex CLI 安装在自定义位置时，可以在首次启动连接器前用 CLAWMATE_CODEX_EXECUTABLE 指定 Codex 可执行文件的绝对路径。',
-      '手机查看原电脑会话时，桥接需与原 Codex 使用相同 OS 用户和 CODEX_HOME，且配置该会话的实际项目目录。兼容的原生 daemon 在线时可实时共享；其他用户、容器或 no-daemon 独占会话不一定支持。',
+      '共享需要 Codex CLI 支持 app-server daemon 和 --remote unix://。使用容器时，终端和连接器还需能访问同一个本地套接字。',
       'Tailscale 使用用户态模式且未显示 100 开头地址时，可在首次启动后台前设置 CLAWMATE_TAILSCALE_SOCKET=/实际路径/tailscaled.sock。已有后台须在空闲时先退出，才会继承新环境变量。',
-      '新任务默认允许工作目录内修改并请求批准。超时检查网络、status、服务端口与 Tailscale 策略；不要通过关闭 TLS 校验解决证书错误。'
+      '新任务默认「允许工作目录内修改」和「帮我批准」。超时检查网络、status、服务端口与 Tailscale 策略；不要通过关闭 TLS 校验解决证书错误。'
     ],
     links: [{ title: '下载终端版连接器', url: CODEX_RELEASE_URL }, { title: '网页版指南', url: GUIDE_ROOT + 'linux.md' }]
   };

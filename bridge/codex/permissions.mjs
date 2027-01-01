@@ -2,7 +2,7 @@ import { BridgeError } from './errors.mjs';
 
 export function executionSettings(input, fallback = {}) {
   const mode = input.mode !== undefined ? input.mode : fallback.mode ?? 'workspace-write';
-  const approvalMode = input.approvalMode !== undefined ? input.approvalMode : fallback.approvalMode ?? 'ask';
+  const approvalMode = input.approvalMode !== undefined ? input.approvalMode : fallback.approvalMode ?? 'auto';
   if (!['read-only', 'workspace-write', 'danger-full-access'].includes(mode)) throw new BridgeError(400, 'Invalid sandbox mode');
   if (!['ask', 'auto', 'full'].includes(approvalMode)) throw new BridgeError(400, 'Invalid approval mode');
   // Full access must be an explicit, consistent choice. Never infer it from a

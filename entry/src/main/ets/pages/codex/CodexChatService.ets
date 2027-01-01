@@ -12,7 +12,7 @@ import { CodexChatStore } from './CodexChatStore';
 import { CodexChatExecution, CodexChatRequest, CodexChatResult, CodexChatRun, CodexChatTarget, codexChatResult,
   codexChatFinalAnswer, delegationModelSettings, validCodexChatRunId } from './CodexChatTypes';
 import { CodexAnswer, CodexApproval, CodexArtifact, CodexEnvelope, CodexLocalArtifact, CodexModel, CodexWorkspace,
-  CODEX_MAX_FILE_BYTES, codexTaskBusy, codexExecutionNotice, mergeCodexTask } from './CodexTypes';
+  CODEX_DEFAULT_APPROVAL_MODE, CODEX_MAX_FILE_BYTES, codexTaskBusy, codexExecutionNotice, mergeCodexTask } from './CodexTypes';
 
 class CodexChatOperation {
   client: CodexClient = new CodexClient();
@@ -150,6 +150,7 @@ export class CodexChatService {
       this.requireCurrent(operation);
       if (execution.isCancelled() || operation.stopRequested) { run.status = 'cancelled'; this.save(operation); return codexChatResult(run); }
       if (run.sessionId.startsWith('daily:')) { run.notice = '正在创建委托'; this.save(operation); }
+      let approvalMode: string = CODEX_DEFAULT_APPROVAL_MODE;
       if (previous !== null) {
         const envelope = await operation.client.call('/v1/tasks/' + run.taskId);
         const task = envelope.task;
@@ -157,9 +158,10 @@ export class CodexChatService {
           task.lastRequestId !== previous.requestId || task.turnId !== previous.turnId || task.status !== 'completed') {
           throw new Error('原会话已被其他端更新或仍在执行，请同步原结果或新建委托');
         }
+        approvalMode = task.approvalMode === 'auto' ? CODEX_DEFAULT_APPROVAL_MODE : 'ask';
       } else {
         const envelope = await operation.client.call('/v1/tasks', { workspaceId: run.workspaceId,
-          model: run.model, effort: run.effort, mode: 'workspace-write', approvalMode: 'ask' });
+          model: run.model, effort: run.effort, mode: 'workspace-write', approvalMode: approvalMode });
         if (envelope.task === undefined || !safeTaskId(envelope.task.id)) { throw new Error('电脑未返回有效的新会话'); }
         run.taskId = envelope.task.id;
       }
@@ -184,7 +186,8 @@ export class CodexChatService {
       try {
         const envelope = await operation.client.call('/v1/tasks/' + run.taskId + '/turns', {
           requestId: run.requestId, text: codexTaskWithDeliveryPolicy(preparedTask + (isStudySession(run.sessionId) ? STUDY_PROGRESS_REQUEST : '')),
-          attachments: attachments, model: run.model, effort: run.effort, mode: 'workspace-write', approvalMode: 'ask' });
+          attachments: attachments, model: run.model, effort: run.effort, mode: 'workspace-write',
+          approvalMode: approvalMode });
         this.acceptTask(operation, envelope);
       } catch (e) {
         run.notice = '下发响应未确认，正在查询原任务'; this.save(operation);

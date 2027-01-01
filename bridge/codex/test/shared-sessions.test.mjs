@@ -75,7 +75,7 @@ test('each turn loads fresh original history and waits for release before anothe
   assert.deepEqual(peers[0].calls.map(call => call.method), ['thread/resume', 'turn/start']);
   const resumed = peers[0].calls[0].params;
   assert.equal(resumed.threadId, 'original'); assert.equal(resumed.approvalPolicy, 'on-request');
-  assert.equal(resumed.approvalsReviewer, 'user'); assert.equal(resumed.sandbox, 'read-only');
+  assert.equal(resumed.approvalsReviewer, 'auto_review'); assert.equal(resumed.sandbox, 'read-only');
   assert.equal(await core.start(task.id, first), task, 'lost response retry does not execute twice');
   let release; peers[0].shutdown = () => new Promise(resolve => { release = () => { peers[0].close(); resolve(); }; });
   const completing = complete(task); assert.equal(task.status, 'releasing');
@@ -108,7 +108,7 @@ test('source scope and resumed policy/cwd/identity must match before any turn', 
   source.cwd = path.dirname(source.cwd);
   await assert.rejects(core.start(task.id, turn()), /已授权/); assert.equal(peers.length, 0);
   source.cwd = task.cwd; const factory = main.createPeer;
-  for (const patch of [{ thread: { ...source, id: 'another-id' } }, { sandbox: { type: 'externalSandbox' } }, { cwd: path.dirname(task.cwd) }, { approvalsReviewer: 'auto_review' }]) {
+  for (const patch of [{ thread: { ...source, id: 'another-id' } }, { sandbox: { type: 'externalSandbox' } }, { cwd: path.dirname(task.cwd) }, { approvalsReviewer: 'user' }]) {
     main.createPeer = () => { const peer = factory(); const request = peer.request;
       peer.request = async (method, params) => ({ ...await request(method, params), ...patch }); return peer; };
     await assert.rejects(core.start(task.id, turn()), /权限不匹配/);

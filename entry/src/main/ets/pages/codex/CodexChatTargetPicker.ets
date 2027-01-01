@@ -120,7 +120,7 @@ async function selectTarget(uiContext: UIContext, task: string, imageCount: numb
     const workspace = workspaces[index];
     if (workspace === undefined) { return null; }
     const summary = configuring ? computer.name + ' · ' + workspace.name : computer.name + ' · ' + workspace.name + '\n\n' + task +
-      '\n\n将新建独立会话，允许工作目录内修改，额外操作请求批准。' +
+      '\n\n将新建独立会话，允许工作目录内修改，默认使用「帮我批准」。' +
       (imageCount > 0 ? '\n会发送本条消息附带的 ' + imageCount + ' 张图片。' : '') +
       (classroom ? '\n生成的文件会返回发起委托的课堂或课程页面。' : '\n文本及最终交付文件将返回此聊天，由手机 Agent 继续处理。');
     const settings = await confirmCodexDelegation(uiContext, summary, info.models || [], configuring);

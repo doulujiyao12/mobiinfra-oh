@@ -63,7 +63,7 @@ test('list is paginated and restricted to authorized directories and interactive
 test('reading does not resume or mutate original sessions and denies out-of-scope item reads', async t => {
   const { core, calls, threads, thread, outside, cwd } = await fixture(t);
   const preview = await core.history.read('pc-1');
-  assert.equal(preview.external, true); assert.equal(preview.mode, 'workspace-write'); assert.equal(preview.approvalMode, 'ask');
+  assert.equal(preview.external, true); assert.equal(preview.mode, 'workspace-write'); assert.equal(preview.approvalMode, 'auto');
   assert.deepEqual(preview.items.map(item => item.kind), ['user', 'assistant']);
   assert.equal(preview.items[0].text, 'Saved question\n[图片]');
   assert.equal(preview.historyCursor, 'items:older');

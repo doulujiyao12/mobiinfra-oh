@@ -58,7 +58,26 @@ cat phone.clawmate-codex-pair.json
 
 复制上一步输出的完整 JSON，手机打开 Codex → 创建连接 → 粘贴配对信息，粘贴后连接。也可把配对文件安全传到自己的手机，再「导入配对文件」。过期则重新运行 pair。
 
-## 7. 开始任务与维护
+## 7. 共享终端会话（可选）
+
+要在手机和终端接续同一会话，请另开终端，进入连接器已授权的项目目录。使用同一 Linux 用户和同一 CODEX_HOME，运行以下命令。看到后台版本后继续。
+
+```bash
+codex app-server daemon start
+codex app-server daemon version
+```
+
+## 8. 打开同一会话
+
+运行下方命令选择已有会话。unix:// 连接本机共享后台。若原会话由独立终端独占，先等当前一轮完成，再正常退出原会话。手机进入「Codex → 电脑会话」选择同一条，看到「与电脑实时共享当前会话」即可确认接入。
+
+```bash
+codex resume --remote unix://
+# 已知会话 ID：codex resume --remote unix:// 会话ID
+# 新建共享会话：codex --remote unix://
+```
+
+## 9. 开始任务与维护
 
 手机选择项目并发送任务。用 devices 查看已配对设备；stop 在任务执行或待审批时会拒绝停服，先在手机结束任务。quit 会退出后台并中断独立任务。仅关闭 SSH 窗口不会主动停止已经启动的后台。
 
@@ -75,9 +94,9 @@ cat phone.clawmate-codex-pair.json
 
 - 配对码 5 分钟内有效，只能使用一次。请粘贴完整配对信息或导入配对文件；证书指纹不是 token。不要公开配对码和文件。
 - Codex CLI 安装在自定义位置时，可以在首次启动连接器前用 CLAWMATE_CODEX_EXECUTABLE 指定 Codex 可执行文件的绝对路径。
-- 手机查看原电脑会话时，桥接需与原 Codex 使用相同 OS 用户和 CODEX_HOME，且配置该会话的实际项目目录。兼容的原生 daemon 在线时可实时共享；其他用户、容器或 no-daemon 独占会话不一定支持。
+- 共享需要 Codex CLI 支持 app-server daemon 和 --remote unix://。使用容器时，终端和连接器还需能访问同一个本地套接字。
 - Tailscale 使用用户态模式且未显示 100 开头地址时，可在首次启动后台前设置 CLAWMATE_TAILSCALE_SOCKET=/实际路径/tailscaled.sock。已有后台须在空闲时先退出，才会继承新环境变量。
-- 新任务默认允许工作目录内修改并请求批准。超时检查网络、status、服务端口与 Tailscale 策略；不要通过关闭 TLS 校验解决证书错误。
+- 新任务默认「允许工作目录内修改」和「帮我批准」。超时检查网络、status、服务端口与 Tailscale 策略；不要通过关闭 TLS 校验解决证书错误。
 
 ## 相关链接
 

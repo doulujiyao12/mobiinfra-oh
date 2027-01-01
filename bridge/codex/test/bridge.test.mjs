@@ -142,10 +142,11 @@ test('opening a live desktop chat seeds the first delta without overwriting it w
   assert.deepEqual(update.taskDelta.items.map(item => [item.text, item.append]), [['delta', true]]);
 });
 
-test('new sessions default to workspace writes; idle sessions can select ask, auto-review and full access per turn', async t => {
+test('new sessions default to workspace writes and auto-review; idle sessions can change permissions per turn', async t => {
   const { core, rpc } = await fixture(t);
   const task = await core.create({ workspaceId: 'project', model: 'test', effort: 'medium' });
-  assert.equal(task.mode, 'workspace-write'); assert.equal(task.approvalMode, 'ask');
+  assert.equal(task.mode, 'workspace-write'); assert.equal(task.approvalMode, 'auto');
+  assert.equal(rpc.calls.find(call => call.method === 'thread/start').params.approvalsReviewer, 'auto_review');
   for (const settings of [
     { mode: 'workspace-write', approvalMode: 'auto' }, { mode: 'danger-full-access', approvalMode: 'full' },
     { mode: 'read-only', approvalMode: 'ask' }
@@ -168,7 +169,7 @@ test('full access requires both explicit selections and unknown approval modes f
     { mode: 'danger-full-access' }, { approvalMode: 'full' }, { approvalMode: 'never' }, { approvalMode: null }, { mode: null }
   ]) await assert.rejects(core.start(task.id, { ...turnBody(), ...input }), /approval|sandbox|Full access/);
   assert.equal(rpc.calls.filter(call => call.method === 'turn/start').length, 0);
-  assert.equal(task.mode, 'workspace-write'); assert.equal(task.approvalMode, 'ask');
+  assert.equal(task.mode, 'workspace-write'); assert.equal(task.approvalMode, 'auto');
 });
 
 test('retry events are nonterminal and immediate, recover on activity and clear at turn completion', async t => {

@@ -421,7 +421,8 @@ async function main() {
   assert.equal(e.service.isActive(result.runId), false);
   assert.equal(e.store.load(result.runId).task.items.length, 0, 'intermediate remote transcripts are not persisted');
   let post = calls.find(c => c.route === '/v1/tasks');
-  assert.equal(post.body.mode, 'workspace-write'); assert.equal(post.body.approvalMode, 'ask');
+  assert.equal(post.body.mode, 'workspace-write'); assert.equal(post.body.approvalMode, 'auto');
+  assert.equal(calls.find(c => c.route.endsWith('/turns')).body.approvalMode, 'auto');
   assert.match(calls.find(c=>c.route.endsWith('/turns')).body.text,/Word（\.docx）/);
   assert.match(calls.find(c=>c.route.endsWith('/turns')).body.text,/PowerPoint（\.pptx）/);
   const first = result;

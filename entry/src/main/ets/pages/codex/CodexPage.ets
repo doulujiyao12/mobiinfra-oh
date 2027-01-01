@@ -24,7 +24,7 @@ import { chatComposerBarHeight, chatComposerTextAreaHeight } from '../chat/ChatP
 import { parseCodexPairingInput } from './CodexPairingInput';
 import { CODEX_DESKTOP_SHARING_HELP, CodexHelpParams, CodexHelpSection } from './CodexHelpContent';
 import {
-  CODEX_MAX_FILE_BYTES, CodexConnection, CodexModel, CodexWorkspace, CodexTask, CodexTaskSummary,
+  CODEX_DEFAULT_APPROVAL_MODE, CODEX_MAX_FILE_BYTES, CodexConnection, CodexModel, CodexWorkspace, CodexTask, CodexTaskSummary,
   CodexAttachment, CodexItem, CodexApproval, CodexAnswer, CodexEffort, CodexServiceTier, CodexTurnBody, CodexArtifact, CodexLocalArtifact,
   CodexEnvelope, CodexHistoryLoad,
   normalizeCodexOrigin, codexTaskBusy, codexStatusLabel, CodexSavedConnection, CodexScreen, CODEX_PAIRING_PREFIX,
@@ -259,7 +259,8 @@ export struct CodexPage {
         this.recordReachability(reachable, message, startedAt);
       };
       this.workspaceId = this.workspaces[0].id;
-      this.mode = 'workspace-write'; this.approvalMode = 'ask';
+      this.mode = 'workspace-write';
+      this.approvalMode = this.permissionSettingsSupported ? CODEX_DEFAULT_APPROVAL_MODE : 'ask';
       this.chooseModel((this.models.find((m: CodexModel) => m.isDefault) ?? this.models[0]).model);
       this.task = null; this.tasks = []; this.attachments = []; this.draft = ''; this.pendingRequestId = '';
       this.submittingTaskId = ''; this.taskListCheckedAt = 0;
@@ -743,7 +744,9 @@ export struct CodexPage {
     this.expandedTools = []; this.historyOpen = false;
     this.olderItems = []; this.historyCursor = ''; this.pendingResumeRequestId = ''; this.pendingResumeFingerprint = '';
     this.historyScope = 'phone';
-    this.mode = 'workspace-write'; this.approvalMode = 'ask'; this.serviceTier = ''; this.schedulePoll(10);
+    this.mode = 'workspace-write';
+    this.approvalMode = this.permissionSettingsSupported ? CODEX_DEFAULT_APPROVAL_MODE : 'ask';
+    this.serviceTier = ''; this.schedulePoll(10);
   }
   private async selectTask(id: string, external: boolean = false): Promise<void> {
     if (this.busy) { return; }
@@ -758,7 +761,8 @@ export struct CodexPage {
         this.modelId = result.task.model; this.effort = result.task.effort; this.mode = result.task.mode;
         const tier = result.task.serviceTier || '';
         this.serviceTier = this.speedOptions().some(option => option.id === tier) ? tier : '';
-        this.approvalMode = result.task.approvalMode || 'ask';
+        this.approvalMode = result.task.external === true && this.permissionSettingsSupported ?
+          CODEX_DEFAULT_APPROVAL_MODE : (result.task.approvalMode || 'ask');
         this.attachments = []; this.pendingRequestId = ''; this.expandedTools = []; this.historyOpen = false;
         this.localArtifacts = []; this.artifactError = ''; this.artifactRetryAt = 0;
         this.olderItems = []; this.historyCursor = result.task.historyCursor || '';
