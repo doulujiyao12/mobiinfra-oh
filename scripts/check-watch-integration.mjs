@@ -24,7 +24,7 @@ function source(name) {
 const app = config('AppScope/app.json5').app;
 const profile = config('build-profile.json5');
 const example = config('build-profile.example.json5');
-const expected = new Map([['entry', ['phone']], ['watch_entry', ['wearable']], ['phonebridge', ['phone', 'tablet']]]);
+const expected = new Map([['entry', ['phone', '2in1']], ['watch_entry', ['wearable']], ['phonebridge', ['phone', 'tablet', '2in1']]]);
 assert.equal(new Set(profile.modules.map(module => module.name)).size, profile.modules.length, 'Duplicate module names');
 for (const [name, devices] of expected) {
   const registered = profile.modules.find(module => module.name === name);
@@ -86,8 +86,8 @@ for (const [controller, filename] of loads) {
   assert.ok(workers.includes(worker));
   assert.ok(fs.existsSync(path.join(root, 'watch_entry', worker)));
 }
-assert.ok(!read('watch_entry/src/main/cpp/CMakeLists.txt').includes('MNN'));
-assert.ok(read('entry/src/main/cpp/CMakeLists.txt').includes('MNN'));
+assert.doesNotMatch(read('watch_entry/src/main/cpp/CMakeLists.txt'), /MNN|mobi_inference/);
+assert.match(read('entry/src/main/cpp/CMakeLists.txt'), /target_link_libraries\(entry PRIVATE mobi_inference\b/);
 const strings = config('watch_entry/src/main/resources/base/element/string.json').string;
 const phoneStrings = config('entry/src/main/resources/base/element/string.json').string;
 assert.equal(strings.find(item => item.name === 'watch_app_name').value,
