@@ -1,3 +1,4 @@
+import { isPcNpuConfig, isPcNpuDevice } from '../utils/PcNpu';
 import { AppTheme } from '../utils/AppTheme';
 import { APP_HEADER_CONTENT_GAP, AppHeader } from '../components/AppHeader';
 import { FrostedPage } from '../components/FrostedPage';
@@ -156,7 +157,8 @@ struct ProfileTest {
     }
   }
 
-  private modelExecutionMode(path: string): 'cpu' | 'online' | 'full_npu' | 'offline_npu2' {
+  private modelExecutionMode(path: string): 'cpu' | 'online' | 'full_npu' | 'offline_npu2' | 'pc_npu' {
+    if (isPcNpuConfig(path)) return 'pc_npu';
     if (this.isFullNpuConfig(path)) return 'full_npu';
     try {
       let config = ArkJSON.parse(this.readTextFile(path)) as JsonMap;
@@ -249,6 +251,10 @@ struct ProfileTest {
   }
 
   private loadModel() {
+    if (isPcNpuConfig(this.modelConfigPath) && !isPcNpuDevice()) {
+      this.result = 'PC-NPU 模型仅适用于麒麟 X90 电脑。';
+      return;
+    }
     if (this.running) {
       return;
     }
@@ -262,19 +268,24 @@ struct ProfileTest {
       })
       .catch((e: Error) => {
         this.loaded = false;
-        this.result = 'loadModel error: ' + e.message;
+        this.result = 'loadModel error: ' + (e.message || String(e));
         this.running = false;
       });
   }
 
   private runProfile() {
+    if (isPcNpuConfig(this.modelConfigPath) && !isPcNpuDevice()) {
+      this.result = 'PC-NPU 模型仅适用于麒麟 X90 电脑。';
+      return;
+    }
     if (this.running) {
       return;
     }
     const k = Math.max(1, parseInt(this.topK || '30') || 30);
     let preset = PROFILE_CPU_PRESETS[this.selectedPresetIndex];
-    let fullNpu = this.isFullNpuConfig(this.modelConfigPath);
-    let label = fullNpu ? 'Full NPU' : this.presetSummary(preset);
+    let pcNpu = isPcNpuConfig(this.modelConfigPath);
+    let fullNpu = pcNpu || this.isFullNpuConfig(this.modelConfigPath);
+    let label = pcNpu ? 'PC-NPU' : fullNpu ? 'Full NPU' : this.presetSummary(preset);
     this.running = true;
     this.result = 'Profiling ' + label + '...';
     let configPath = fullNpu ? this.modelConfigPath : this.writePresetConfig(this.modelConfigPath, preset);
@@ -285,13 +296,17 @@ struct ProfileTest {
         this.running = false;
       })
       .catch((e: Error) => {
-        this.result = 'profileGenerate error: ' + e.message;
+        this.result = 'profileGenerate error: ' + (e.message || String(e));
         this.running = false;
       });
   }
 
   private runPresetSweep() {
     if (this.running) {
+      return;
+    }
+    if (isPcNpuConfig(this.modelConfigPath)) {
+      this.result = 'PC-NPU 不使用 CPU 线程预设，请使用单次 Profile。';
       return;
     }
     if (this.isFullNpuConfig(this.modelConfigPath)) {

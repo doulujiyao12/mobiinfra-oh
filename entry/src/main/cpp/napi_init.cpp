@@ -4,6 +4,7 @@
 #include <rawfile/raw_file.h>
 #include <rawfile/raw_file_manager.h>
 #include "mobi_inference.h"
+#include "pc_npu/Router.hpp"
 #include "recording/RecordingScreenCapture.h"
 #include "recording/RecordingCpu.h"
 
@@ -325,7 +326,10 @@ static napi_value CopyModel(napi_env env, napi_callback_info info) {
     return result;
 }
 
+static bool ReadUtf8String(napi_env env, napi_value value, std::string& output);
+
 struct AsyncData {
+    const MobiPcApi* pc = nullptr;
     napi_async_work work = nullptr;
     napi_deferred deferred = nullptr;
     napi_threadsafe_function tsfn = nullptr;
@@ -353,7 +357,7 @@ static void execute(napi_env, void *context) {
     MobiRequestV1 request{work->operation, {work->inputStr.data(), work->inputStr.size()},
                           work->npuMode.c_str(), work->maxNewTokens, work->requestId, work,
                           work->tsfn ? deliverToken : nullptr, deliverResult, nullptr};
-    work->success = mobi_execute_v1(&request) != 0;
+    work->success = PcNpu::execute(work->pc, request) != 0;
 }
 static void AsyncComplete(napi_env env, napi_status status, void* data) {
     AsyncData* asyncData = static_cast<AsyncData*>(data);
@@ -365,7 +369,7 @@ static void AsyncComplete(napi_env env, napi_status status, void* data) {
     }
 
     if (status != napi_ok) {
-        mobi_abandon_v1(asyncData->operation, asyncData->requestId);
+        PcNpu::abandon(asyncData->pc, asyncData->operation, asyncData->requestId);
         asyncData->success = false;
         asyncData->outputStr = "native inference work cancelled";
     }
@@ -385,8 +389,9 @@ static void AsyncComplete(napi_env env, napi_status status, void* data) {
 
 static napi_value queue(napi_env env, AsyncData *work, uint32_t operation, const char *name) {
     work->operation = operation;
-    if (operation == MOBI_CHAT || operation == MOBI_COMPLETE_TEXT) {
-        work->requestId = mobi_reserve_v1(operation);
+    work->pc = PcNpu::active().load();
+    if (operation == MOBI_CHAT || operation == MOBI_COMPLETE_TEXT || (work->pc && operation == MOBI_AGENT_STEP)) {
+        work->requestId = work->pc ? work->pc->reserve(operation) : mobi_reserve_v1(operation);
         if (!work->requestId) {
             if (work->tsfn) napi_release_threadsafe_function(work->tsfn, napi_tsfn_abort);
             delete work;
@@ -400,7 +405,7 @@ static napi_value queue(napi_env env, AsyncData *work, uint32_t operation, const
         napi_create_async_work(env, nullptr, label, execute, AsyncComplete, work, &work->work) == napi_ok &&
         napi_queue_async_work(env, work->work) == napi_ok) return promise;
 
-    mobi_abandon_v1(operation, work->requestId);
+    PcNpu::abandon(work->pc, operation, work->requestId);
     if (work->tsfn) napi_release_threadsafe_function(work->tsfn, napi_tsfn_abort);
     if (work->work) napi_delete_async_work(env, work->work);
     if (promise) {
@@ -435,11 +440,29 @@ static napi_value LoadModelAsync(napi_env env, napi_callback_info info) {
         }
     }
     if (asyncData->npuMode != "cpu" && asyncData->npuMode != "online" &&
-        asyncData->npuMode != "offline" && asyncData->npuMode != "full_npu" && asyncData->npuMode != "offline_npu2") {
+        asyncData->npuMode != "offline" && asyncData->npuMode != "full_npu" && asyncData->npuMode != "offline_npu2" &&
+        asyncData->npuMode != "pc_npu") {
         asyncData->npuMode = "cpu";
     }
 
     return queue(env, asyncData, MOBI_LOAD, "LoadModel");
+}
+
+static AsyncData* promptRequest(napi_env env, size_t argc, const napi_value* args) {
+    auto* work = new AsyncData();
+    if (PcNpu::active().load()) {
+        if (!argc || !ReadUtf8String(env, args[0], work->inputStr)) {
+            delete work;
+            napi_throw_error(env, nullptr, "Invalid PC-NPU prompt");
+            return nullptr;
+        }
+    } else if (argc) {
+        char buffer[4096] = {};
+        size_t length = 0;
+        napi_get_value_string_utf8(env, args[0], buffer, sizeof(buffer), &length);
+        work->inputStr = buffer;
+    }
+    return work;
 }
 
 static napi_value GenerateAsync(napi_env env, napi_callback_info info) {
@@ -447,12 +470,8 @@ static napi_value GenerateAsync(napi_env env, napi_callback_info info) {
     napi_value args[1];
     napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
 
-    char prompt[4096] = {0};
-    size_t len;
-    napi_get_value_string_utf8(env, args[0], prompt, sizeof(prompt), &len);
-
-    AsyncData* asyncData = new AsyncData();
-    asyncData->inputStr = prompt;
+    auto* asyncData = promptRequest(env, argc, args);
+    if (!asyncData) return nullptr;
 
     return queue(env, asyncData, MOBI_GENERATE, "Generate");
 }
@@ -509,12 +528,8 @@ static napi_value ChatAsync(napi_env env, napi_callback_info info) {
     napi_value args[2] = {nullptr, nullptr};
     napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
 
-    char userMsg[4096] = {0};
-    size_t len;
-    napi_get_value_string_utf8(env, args[0], userMsg, sizeof(userMsg), &len);
-
-    AsyncData* asyncData = new AsyncData();
-    asyncData->inputStr = userMsg;
+    auto* asyncData = promptRequest(env, argc, args);
+    if (!asyncData) return nullptr;
 
     // Optional 2nd arg: onToken callback for local chat streaming.
     if (argc >= 2) {
@@ -619,12 +634,14 @@ static napi_value OmcTestAsync(napi_env env, napi_callback_info info) {
     return queue(env, d, MOBI_OMC_TEST, "OmcTest");
 }
 static napi_value CancelText(napi_env env, napi_callback_info) {
-    mobi_cancel_v1(MOBI_COMPLETE_TEXT);
+    PcNpu::cancel(MOBI_COMPLETE_TEXT);
     napi_value value; napi_create_string_utf8(env, "cancel requested", NAPI_AUTO_LENGTH, &value); return value;
 }
 static napi_value CancelChat(napi_env env, napi_callback_info info) {
     (void)info;
-    const char *result = mobi_cancel_v1(MOBI_CHAT) ? "cancel requested" : "no active chat";
+    const auto* pc = PcNpu::active().load();
+    bool cancelled = pc ? (pc->cancel(MOBI_CHAT) || pc->cancel(MOBI_AGENT_STEP)) : mobi_cancel_v1(MOBI_CHAT);
+    const char* result = cancelled ? "cancel requested" : "no active chat";
     napi_value value;
     napi_create_string_utf8(env, result, NAPI_AUTO_LENGTH, &value);
     return value;
@@ -641,7 +658,8 @@ static napi_value IsChatRunning(napi_env env, napi_callback_info info) {
     (void)info;
     // latest id 从 ChatAsync 入队时设置，并在 ChatExecute 的生命周期结束时清零。
     // 使用它而不是 running id，可以覆盖尚在等待 g_mutex 的已入队请求。
-    bool active = mobi_busy_v1() != 0;
+    const auto* pc = PcNpu::active().load();
+    bool active = pc ? pc->busy() != 0 : mobi_busy_v1() != 0;
     napi_value value;
     napi_get_boolean(env, active, &value);
     return value;
@@ -703,17 +721,19 @@ static napi_value RestoreChatHistory(napi_env env, napi_callback_info info) {
     std::vector<MobiString> messages;
     messages.reserve(contents.size());
     for (const auto &text : contents) messages.push_back({text.data(), text.size()});
-    return ChatHistoryResult(env, mobi_restore_v1(messages.data(), length));
+    const auto* pc = PcNpu::active().load();
+    return ChatHistoryResult(env, pc ? pc->restore(messages.data(), length) : mobi_restore_v1(messages.data(), length));
 }
 static napi_value Reset(napi_env env, napi_callback_info info) {
-    mobi_reset_v1();
+    if (const auto* pc = PcNpu::active().load()) pc->reset();
+    else mobi_reset_v1();
     napi_value result;
     napi_create_string_utf8(env, "ok", NAPI_AUTO_LENGTH, &result);
     return result;
 }
 
 static napi_value UnloadModel(napi_env env, napi_callback_info info) {
-    mobi_unload_v1();
+    PcNpu::unload();
     napi_value result;
     napi_create_string_utf8(env, "ok", NAPI_AUTO_LENGTH, &result);
     return result;

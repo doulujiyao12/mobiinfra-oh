@@ -159,6 +159,8 @@ ClawMate 接入鸿蒙 Share Kit 的一碰分享能力，可以将生成的个人
 
 ### 5. 端侧模型推理部署
 
+麒麟 X90 鸿蒙 PC 请先在「本地模型」中选择 **PC-NPU**，再下载对应的 Qwen3.5-2B W4A8 推荐模型。详见 [PC-NPU 使用和更新说明](docs/pc-npu.md)。
+
 本地推理由 MNN / HiAI 驱动，支持本地聊天与视觉 Agent。手机端使用仓库内锁定的 ARM64 SDK。开发者升级或回退推理库时，见[推理 SDK 更新说明](docs/inference-sdk.md)。
 
 1. 进入「**我的 → 模型与智能体 → 本地模型下载**」，使用预设的 ModelScope 仓库或填写兼容的模型仓库地址，下载完整模型。
@@ -167,6 +169,7 @@ ClawMate 接入鸿蒙 Share Kit 的一碰分享能力，可以将生成的个人
 
 | 运行方式 | 行为 | 部署要求 |
 | --- | --- | --- |
+| PC-NPU | Qwen3.5-2B 的 ViT 和 LLM 使用分页 OMC，默认启用 MTP | 麒麟 X90、ARM64、NNRT 和 PC 专用模型包 |
 | 全 CPU | 本地模型各模块使用 CPU | 完整的 MNN 模型、权重、tokenizer 与配置 |
 | 在线 NPU | 首次编译 NPU 图，后续复用缓存 | 支持对应 HiAI / NPU 能力的设备与模型 |
 | 离线 OM | 加载模型目录 `om/` 下的预编译图 | 图文件与设备芯片、输入 shape 和引擎版本匹配 |

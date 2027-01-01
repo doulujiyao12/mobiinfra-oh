@@ -6,7 +6,8 @@ const root = path.resolve(__dirname, '..');
 const source = fs.readFileSync(path.join(root, 'entry/src/main/ets/pages/Index.ets'), 'utf8').replace(/\bstruct Index\b/, 'class Index');
 const tree = ts.createSourceFile('Index.ts', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
 const component = tree.statements.find(item => ts.isClassDeclaration(item) && item.name?.text === 'Index');
-const names = ['modelLoadableStatus','modelManifestLoadableStatus','hasModelWeightFile','isModelWeightFile',
+const names = ['normalizedLocalNpuExecutionMode','switchLocalNpuExecutionMode','refreshDownloadedModels',
+  'modelLoadableStatus','modelManifestLoadableStatus','hasModelWeightFile','isModelWeightFile',
   'ensureLocalChatModelIsAvailable','confirmModelScopeDownloadForLocalChat','ensureLocalModelLoaded',
   'loadSelectedLocalModel','remindLocalModelRecommendation','useRecommendedLocalModel','blockModelFileMutationIfBusy',
   'buildDownloadedModelItem',
@@ -34,6 +35,7 @@ const COMPLETE = 'complete.marker', MANIFEST = 'manifest.json';
 const files = new Map(), calls = { dialogs: [], toasts: [], navigations: [], effects: [], loads: 0, reads: 0 };
 let dialog = async () => ({ index: 0 });
 const filesystem = {
+  readTextSync: filename => files.get(filename)?.content || '{}',
   accessSync: filename => files.has(filename),
   statSync(filename) {
     calls.reads++; const value = files.get(filename); if (!value) throw Error('ENOENT');
@@ -41,8 +43,16 @@ const filesystem = {
   },
   listFileSync(directory) { return [...files.keys()].filter(name => path.posix.dirname(name) === directory).map(name => path.posix.basename(name)); }
 };
+const pc = {}, deviceInfo = { deviceType: 'phone' };
+const pcModule = ts.transpileModule(fs.readFileSync(path.join(root, 'entry/src/main/ets/utils/PcNpu.ets'), 'utf8'), {
+  compilerOptions: {target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS}
+});
+vm.runInNewContext(pcModule.outputText, { exports: pc, require: name => ({
+  '@kit.BasicServicesKit': { deviceInfo }, '@kit.CoreFileKit': { fileIo: filesystem },
+  '@kit.ArkTS': { JSON }, '../config/ModelDownloadConfig': modelConfigExports
+})[name] });
 const exported = {};
-vm.runInNewContext(output.outputText, { exports: exported, fs: filesystem,
+vm.runInNewContext(output.outputText, { exports: exported, fs: filesystem, ...pc, ...modelConfigExports, LEGACY_MODEL_DIRS: ['modelv3'],
   createLocalModelRecommendation,shouldRemindLocalModelRecommendation,normalizeLocalModelRepo,
   MODEL_DOWNLOAD_COMPLETE_FILE: COMPLETE, MODEL_DOWNLOAD_MANIFEST_FILE: MANIFEST,
   normalizeChatImageAttachments: items => items, LOCAL_CHAT_IMAGE_MAX_COUNT: 4,
@@ -51,7 +61,7 @@ vm.runInNewContext(output.outputText, { exports: exported, fs: filesystem,
   SETTINGS_SECTION_NONE: -1, MainTabIndex: { Chat: 2, Mine: 5 },
   promptAction: { showDialog: options => { calls.dialogs.push(options); return dialog(options); } },
   AppTheme: { dialogText: color => color }, showToastSafely: text => calls.toasts.push(text),
-  mnnllm: { loadModel: async () => { calls.loads++; return 'ok'; }, chat: () => { throw Error('inference must not start'); } },
+  mnnllm: { loadModel: async (file, mode) => { calls.mode = mode; calls.loads++; return 'ok'; }, chat: () => { throw Error('inference must not start'); } },
   SelfHdcTestRunner: { shared: () => ({ snapshot: () => ({ running: false }) }) },
   AgentExecutionController: { isExecutionActive: () => false }
 });
@@ -81,7 +91,7 @@ function probe(directory = '/app/modelscope/owner__repo') {
     appendActiveChatMessage: () => calls.effects.push('message'),
     ensureDesktopCompanionReminder: async () => { calls.effects.push('desktop'); return true; },
     reportLocalAgentStartupStatus: text => calls.toasts.push(text), reportLocalAgentCleanupStatus: text => calls.toasts.push(text),
-    normalizedLocalNpuExecutionMode: () => 'cpu', prepareCustomOpp: () => true,
+    localNpuExecutionMode: 'cpu', prepareCustomOpp: () => true,
     isLocalNativeBusy:()=>false,
     prepareAllCpuRuntimeConfig: file => file, sleep: async () => {}
   }); return app;
@@ -169,6 +179,54 @@ test('legacy imported folders and completed downloads remain usable; empty confi
   }
 });
 
+test('PC-NPU is PC-only, restores the previous selection and does not change phone modes', () => {
+  const app = probe(), repo = modelConfigExports.PC_NPU_REPO;
+  let unloads = 0;
+  Object.assign(app, { selectedModelId: 'legacy:modelv3', modelScopeMnnRepo: 'owner/saved',
+    unloadLocalModelForFileMutation: () => { unloads++; }, syncModelDir: () => {}, legacyModelId: id => 'legacy:' + id,
+    buildDownloadedModelItem: (id, label, path) => installedModel('owner/saved', {id, label, path}),
+    modelDirectoryExists: () => true, syncProfileModelConfigPath: () => {}, modelScopeRootDir: () => '/missing' });
+  app.switchLocalNpuExecutionMode('pc_npu');
+  assert.equal(unloads, 0);
+  deviceInfo.deviceType = '2in1';
+  app.downloading = true;
+  app.switchLocalNpuExecutionMode('pc_npu');
+  assert.equal(unloads, 0);
+  app.downloading = false;
+  app.switchLocalNpuExecutionMode('pc_npu');
+  assert.equal(app.normalizedLocalNpuExecutionMode(), 'pc_npu');
+  assert.equal(app.selectedModelId, 'modelscope:' + repo);
+  assert.equal(app.localModelRecommendation.recommendedRepo, repo);
+  app.switchLocalNpuExecutionMode('offline');
+  assert.equal(app.normalizedLocalNpuExecutionMode(), 'offline_npu2');
+  assert.equal(app.modelScopeMnnRepo, 'owner/saved');
+  assert.equal(app.selectedModelId, 'legacy:modelv3');
+  assert.equal(app.localModelRecommendation.recommendedRepo, defaultRepo);
+  assert.equal(unloads, 2);
+  deviceInfo.deviceType = 'phone';
+  for (const mode of ['online','full_npu','offline_npu2','cpu']) {
+    app.switchLocalNpuExecutionMode(mode);
+    assert.equal(app.normalizedLocalNpuExecutionMode(), mode);
+  }
+});
+test('PC-NPU accepts OMC, bypasses phone OPP preparation and blocks cross-loading in both directions', async () => {
+  const app = probe(), cfg = app.modelDir + '/config.json';
+  add(cfg); add(app.modelDir + '/e0/model.omc'); add(app.modelDir + '/' + COMPLETE);
+  deviceInfo.deviceType = '2in1';
+  app.localNpuExecutionMode = 'pc_npu';
+  app.prepareCustomOpp = () => { throw Error('phone OPP not needed'); };
+  assert.equal(await app.ensureLocalModelLoaded(), false);
+  files.get(cfg).content = JSON.stringify({format: modelConfigExports.PC_NPU_FORMAT});
+  assert.equal(await app.ensureLocalModelLoaded(), true);
+  assert.equal(calls.mode, 'pc_npu');
+  app.modelLoaded = false;
+  for (const mode of ['cpu','offline_npu2','online','full_npu']) {
+    app.localNpuExecutionMode = mode;
+    assert.equal(await app.ensureLocalModelLoaded(), false);
+  }
+  assert.equal(calls.loads, 1);
+  deviceInfo.deviceType = 'phone';
+});
 function installedModel(repo=defaultRepo, extra={}) {
   return {id:'modelscope:'+repo,label:repo,path:'/app/modelscope/'+repo.replace('/','__'),repo,
     ready:true,statusText:'下载完成',sizeText:'1 GB',...extra};

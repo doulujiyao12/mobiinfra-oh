@@ -1,0 +1,16 @@
+#pragma once
+#include "mobi_inference.h"
+
+// A versioned table keeps the existing phone SDK ABI and symbols untouched.
+struct MobiPcApi {
+    uint32_t version;
+    uint64_t (*reserve)(uint32_t operation);
+    void (*abandon)(uint32_t operation, uint64_t request);
+    int (*execute)(const MobiRequestV1*);
+    int (*cancel)(uint32_t operation);
+    int (*busy)();
+    void (*reset)();
+    void (*unload)();
+    const char* (*restore)(const MobiString*, uint32_t count);
+};
+extern "C" MOBI_API const MobiPcApi* mobi_pc_api_v1();

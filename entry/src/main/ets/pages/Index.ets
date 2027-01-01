@@ -248,8 +248,10 @@ import {
 } from '../config/DefaultEndpointConfig';
 import {
   DEFAULT_MODELSCOPE_MNN_REPO,
+  PC_NPU_REPO, PC_NPU_FORMAT,
   LEGACY_DEFAULT_MODELSCOPE_MNN_REPOS
 } from '../config/ModelDownloadConfig';
+import { isPcNpuDevice, isPcNpuConfig } from '../utils/PcNpu';
 import { createLocalModelRecommendation, DownloadedModelItem, LocalModelRecommendation,
   LOCAL_MODEL_RECOMMENDATION_IGNORED_REPO_KEY, normalizeLocalModelRepo,
   shouldRemindLocalModelRecommendation } from '../utils/LocalModelRecommendation';
@@ -453,7 +455,7 @@ const PC_SERVER_LLM_BASE_URL: string = 'http://127.0.0.1:8090';
 type JsonValue = Object | string | number | boolean | null;
 type JsonMap = Record<string, JsonValue>;
 // Keep offline_npu2 as the wire ID for the primary 离线NPU mode.
-type LocalNpuExecutionMode = 'cpu' | 'online' | 'full_npu' | 'offline_npu2';
+type LocalNpuExecutionMode = 'cpu' | 'online' | 'full_npu' | 'offline_npu2' | 'pc_npu';
 
 const WECHAT_AUTO_SUMMARY_DEFAULT_SWIPE_SPEED_SNAPSHOT_KEY: string = 'wechatAutoSummaryDefault.swipeSpeed';
 const WECHAT_AUTO_SUMMARY_DEFAULT_HISTORY_RATIO_SNAPSHOT_KEY: string = 'wechatAutoSummaryDefault.historySwipeRatio';
@@ -468,6 +470,8 @@ PersistentStorage.persistProp('customModelScopeMnnRepo',
     (AppStorage.get<string>('modelScopeMnnRepo') || ''));
 PersistentStorage.persistProp(LOCAL_MODEL_RECOMMENDATION_IGNORED_REPO_KEY, '');
 PersistentStorage.persistProp('localNpuExecutionMode', 'cpu');
+PersistentStorage.persistProp('beforePcModelId', 'legacy:model');
+PersistentStorage.persistProp('beforePcModelRepo', DEFAULT_MODELSCOPE_MNN_REPO);
 PersistentStorage.persistProp('localInferenceModeCpuDefaultMigrated', false);
 PersistentStorage.persistProp('modelScopeDefault.mnnRepo', '');
 PersistentStorage.persistProp(PROFILE_MODEL_CONFIG_PATH_KEY, '');
@@ -599,6 +603,8 @@ struct Index {
   @State private codexSettingsOpen: boolean = false;
   @StorageLink('serverIp') serverIp: string = DEFAULT_ENDPOINT_CONFIG.modelDownloadServerUrl;
   @StorageLink('modelScopeMnnRepo') modelScopeMnnRepo: string = DEFAULT_MODELSCOPE_MNN_REPO;
+  @StorageLink('beforePcModelId') beforePcModelId: string = 'legacy:model';
+  @StorageLink('beforePcModelRepo') beforePcModelRepo: string = DEFAULT_MODELSCOPE_MNN_REPO;
   @StorageLink('localNpuExecutionMode') localNpuExecutionMode: string = 'cpu';
   @StorageLink('localInferenceModeCpuDefaultMigrated') localInferenceModeCpuDefaultMigrated: boolean = false;
   @StorageLink('hdcServerIp') hdcServerIp: string = DEFAULT_ENDPOINT_CONFIG.hdcServerUrl;
@@ -966,6 +972,7 @@ struct Index {
   }
 
   private normalizedLocalNpuExecutionMode(): LocalNpuExecutionMode {
+    if (this.localNpuExecutionMode === 'pc_npu' && isPcNpuDevice()) { return 'pc_npu'; }
     if (this.localNpuExecutionMode === 'offline') {
       return 'offline_npu2';
     }
@@ -994,16 +1001,36 @@ struct Index {
 
   private switchLocalNpuExecutionMode(mode: string): void {
     if (mode === 'offline') mode = 'offline_npu2';
-    let normalized: LocalNpuExecutionMode = mode === 'online' || mode === 'full_npu' || mode === 'offline_npu2' ? mode : 'cpu';
+    if (mode === 'pc_npu' && !isPcNpuDevice()) { return; }
+    let normalized: LocalNpuExecutionMode = mode === 'online' || mode === 'full_npu' ||
+      mode === 'offline_npu2' || mode === 'pc_npu' ? mode : 'cpu';
     if (normalized === this.normalizedLocalNpuExecutionMode()) {
       return;
     }
     if (this.blockModelFileMutationIfBusy('切换本地推理模式')) {
       return;
     }
+    let enteringPc = normalized === 'pc_npu';
+    let leavingPc = this.normalizedLocalNpuExecutionMode() === 'pc_npu';
+    if ((enteringPc || leavingPc) && (this.downloading || this.modelScopeDownloading)) {
+      showToastSafely('请先暂停模型下载再切换 PC-NPU', 1800);
+      return;
+    }
     this.unloadLocalModelForFileMutation();
     this.localNpuExecutionMode = normalized;
-    if (normalized === 'cpu') {
+    if (enteringPc || leavingPc) {
+      if (enteringPc) {
+        this.beforePcModelId = this.selectedModelId;
+        this.beforePcModelRepo = this.modelScopeMnnRepo;
+      }
+      this.selectedModelId = enteringPc ? 'modelscope:' + PC_NPU_REPO : this.beforePcModelId;
+      this.modelScopeMnnRepo = enteringPc ? PC_NPU_REPO : this.beforePcModelRepo;
+      this.syncModelDir();
+      this.refreshDownloadedModels();
+    }
+    if (enteringPc) {
+      this.output = '已切换为 PC-NPU。请在本地模型下载中使用麒麟 X90 专用的 Qwen3.5-2B W4A8 模型。';
+    } else if (normalized === 'cpu') {
       this.output = '已切换为全 CPU。下次加载模型时，LLM、VIT、视觉分块及其他本地模型模块都会使用 CPU。';
     } else if (normalized === 'full_npu') {
       this.output = '已切换为全图 NPU。请下载专用全图模型包；ViT 和 LLM 均使用预编译图，最大上下文 2048 token，缺失或不兼容时直接报错。';
@@ -3368,7 +3395,7 @@ struct Index {
     } catch (e) {
       AppLogger.errorCause('Debug', 'Cannot initialize Debug settings', e as Error);
     }
-    this.prepareCustomOpp();
+    if (this.normalizedLocalNpuExecutionMode() !== 'pc_npu') { this.prepareCustomOpp(); }
     this.initDataManager();
     this.initChatSessions();
     let profileKnockShareInitToken = ++this.profileKnockShareInitToken;
@@ -4446,7 +4473,8 @@ struct Index {
     this.modelLoaded = false;
     this.chunkOmCacheOutput = '已切换模型，请点击“查看 chunk OM”重新扫描。';
     this.output = '已切换模型: ' + target.label + '\n路径: ' + target.path;
-    this.localModelRecommendation = createLocalModelRecommendation(this.selectedModelId, this.downloadedModels);
+    this.localModelRecommendation = createLocalModelRecommendation(this.selectedModelId, this.downloadedModels,
+      this.normalizedLocalNpuExecutionMode() === 'pc_npu' ? PC_NPU_REPO : DEFAULT_MODELSCOPE_MNN_REPO);
   }
 
   private refreshDownloadedModels(): void {
@@ -4487,10 +4515,12 @@ struct Index {
       }
     }
     if (!foundSelected) {
-      this.selectedModelId = this.legacyModelId('model');
+      this.selectedModelId = this.normalizedLocalNpuExecutionMode() === 'pc_npu' ?
+        'modelscope:' + PC_NPU_REPO : this.legacyModelId('model');
       this.syncModelDir();
     }
-    this.localModelRecommendation = createLocalModelRecommendation(this.selectedModelId, this.downloadedModels);
+    this.localModelRecommendation = createLocalModelRecommendation(this.selectedModelId, this.downloadedModels,
+      this.normalizedLocalNpuExecutionMode() === 'pc_npu' ? PC_NPU_REPO : DEFAULT_MODELSCOPE_MNN_REPO);
   }
 
   private modelDirectoryExists(path: string): boolean {
@@ -5163,6 +5193,10 @@ struct Index {
 
       // 修改 JSON。
       let configObj = ArkJSON.parse(content) as JsonMap;
+      if (configObj['format'] === PC_NPU_FORMAT) {
+        this.output = 'PC-NPU 不使用 MNN 的 CPU 线程数，模型配置已保留。';
+        return;
+      }
       configObj['thread_num'] = num;
       if (configObj['mllm']) {
         let mllmObj = configObj['mllm'] as JsonMap;
@@ -5874,6 +5908,7 @@ struct Index {
       fs.closeSync(file);
       let content = util.TextDecoder.create('utf-8').decodeWithStream(new Uint8Array(buf));
       let root = ArkJSON.parse(content) as JsonMap;
+      if (root['format'] === PC_NPU_FORMAT) { return; }
       let jinja = root['jinja'] as JsonMap;
       if (!jinja) {
         jinja = {};
@@ -7004,7 +7039,8 @@ struct Index {
   }
 
   private async remindLocalModelRecommendation(): Promise<void> {
-    let status = createLocalModelRecommendation(this.selectedModelId, this.downloadedModels);
+    let status = createLocalModelRecommendation(this.selectedModelId, this.downloadedModels,
+      this.normalizedLocalNpuExecutionMode() === 'pc_npu' ? PC_NPU_REPO : DEFAULT_MODELSCOPE_MNN_REPO);
     if (!shouldRemindLocalModelRecommendation(status, this.localModelRecommendationIgnoredRepo)) { return; }
     try {
       let result = await promptAction.showDialog({
@@ -7024,13 +7060,18 @@ struct Index {
   }
 
   private async loadSelectedLocalModel(cfg: string, executionMode: LocalNpuExecutionMode): Promise<boolean> {
+    if (isPcNpuConfig(cfg) !== (executionMode === 'pc_npu')) {
+      this.reportLocalAgentStartupStatus(executionMode === 'pc_npu' ?
+        '请下载并选择 PC-NPU 推荐模型 ' + PC_NPU_REPO : '当前模型仅支持 PC-NPU，请切换推理方式或选择其他模型。', true, true);
+      return false;
+    }
     await this.remindLocalModelRecommendation();
     if (cfg !== this.modelDir + '/config.json' || executionMode !== this.normalizedLocalNpuExecutionMode() ||
       this.downloading || this.modelScopeDownloading) {
       this.reportLocalAgentStartupStatus('模型配置已变更，请重新加载。', true, true);
       return false;
     }
-    if (!this.prepareCustomOpp()) {
+    if (executionMode !== 'pc_npu' && !this.prepareCustomOpp()) {
       let reason = this.output.trim().length > 0 ? this.output : '本地模型运行环境准备失败。';
       this.reportLocalAgentStartupStatus(reason, true, true);
       return false;
@@ -7731,6 +7772,8 @@ struct Index {
       return;
     }
     let chatSessionId = activeSession.id;
+    let pcHistory: string[] = !this.modelLoaded && this.normalizedLocalNpuExecutionMode() === 'pc_npu' ?
+      buildNativeLocalChatHistoryContents(activeSession.messages) : [];
     let msg = chatMessageTextForSendWithImages(this.userInput, pendingImageUris);
     let adoptedImageUris: string[] = [];
     let nativePrompt = msg;
@@ -7816,6 +7859,10 @@ struct Index {
           this.updateChatMessageContentForSession(chatSessionId, assistantMessageId, '[错误] 本地模型加载失败');
           this.chatHistory = this.chatHistory.replace('Assistant: 思考中...', 'Assistant: [错误] 本地模型加载失败\n');
           return;
+        }
+        if (pcHistory.length > 0) {
+          let restored = mnnllm.restoreChatHistory(pcHistory);
+          if (restored !== 'ok') { throw new Error(restored); }
         }
         this.updateChatMessageContentForSession(chatSessionId, assistantMessageId, '思考中...');
       }

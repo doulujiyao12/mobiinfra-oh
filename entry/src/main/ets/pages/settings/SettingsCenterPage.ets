@@ -1,3 +1,4 @@
+import { isPcNpuDevice } from '../../utils/PcNpu';
 import { AppTheme } from '../../utils/AppTheme';
 import { StartupSourceSync, STARTUP_SOURCE_SYNC_ENABLED_KEY } from '../../utils/StartupSourceSync';
 import { CalendarMemoryPanel } from '../../components/CalendarMemoryPanel';
@@ -1466,6 +1467,15 @@ export struct SettingsCenterPage {
         this.NpuExecutionModeButton('离线 NPU', 'offline_npu2')
         this.NpuExecutionModeButton('全图 NPU · 开发中', 'full_npu')
       }.width('100%')
+      if (isPcNpuDevice()) {
+        Row() {
+          this.NpuExecutionModeButton('PC-NPU', 'pc_npu')
+        }.width('100%')
+        if (this.localNpuExecutionMode === 'pc_npu') {
+          Text('仅限麒麟 X90。请下载推荐模型 Qwen3.5-2B W4A8（约 3.49 GB），支持单图对话和投机解码。')
+            .fontSize(13).fontColor($r('app.color.ui_text_secondary')).width('100%')
+        }
+      }
     }.width('100%').padding(16)
     CollectionFormDivider()
     Button({ type: ButtonType.Normal }) {
@@ -1681,6 +1691,7 @@ export struct SettingsCenterPage {
         .padding({ left: 10, right: 10 })
         .onChange((value: string) => { this.threadNumInput = value; })
       Button('修改 Config')
+        .enabled(this.localNpuExecutionMode !== 'pc_npu')
         .height(SETTINGS_BUTTON_HEIGHT)
         .layoutWeight(1)
         .fontSize(12)

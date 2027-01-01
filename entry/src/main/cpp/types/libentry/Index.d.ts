@@ -16,7 +16,7 @@ export interface LibEntryNative extends AgentLoopNativeApi {
   readRecordingScreen: () => RecordingScreenBatch;
   stopRecordingScreen: () => Promise<RecordingScreenBatch>;
   recordingAvailableCpus: () => number;
-  loadModel: (configPath: string, executionMode?: 'cpu' | 'online' | 'offline' | 'full_npu' | 'offline_npu2') => Promise<string>;
+  loadModel: (configPath: string, executionMode?: 'cpu' | 'online' | 'offline' | 'full_npu' | 'offline_npu2' | 'pc_npu') => Promise<string>;
   generate: (prompt: string) => Promise<string>;
   profileGenerate: (prompt: string, topK?: number) => Promise<string>;
   cancelChat: () => string;
@@ -54,7 +54,7 @@ export const readRecordingScreen: () => RecordingScreenBatch;
 export const stopRecordingScreen: () => Promise<RecordingScreenBatch>;
 export const recordingAvailableCpus: () => number;
 
-export const loadModel: (configPath: string, executionMode?: 'cpu' | 'online' | 'offline' | 'full_npu' | 'offline_npu2') => Promise<string>;
+export const loadModel: (configPath: string, executionMode?: 'cpu' | 'online' | 'offline' | 'full_npu' | 'offline_npu2' | 'pc_npu') => Promise<string>;
 export const generate: (prompt: string) => Promise<string>;
 export const profileGenerate: (prompt: string, topK?: number) => Promise<string>;
 export const chat: (userMessage: string, onToken?: (token: string) => void) => Promise<string>;
