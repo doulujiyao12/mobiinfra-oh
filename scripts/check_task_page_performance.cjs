@@ -103,6 +103,37 @@ test('successful draft saves leave no pending draft for later run/navigation', (
   assert.equal(Object.keys(page.cardContextDrafts).length, 0);
   assert.equal(page.flushTaskContextDrafts(), false); assert.equal(writes, 1); assert.equal(invalidations, 1);
 });
+test('WeChat contact autosave keeps the editor mounted and only saves committed input', () => {
+  let pending, saved = [];
+  const original = { id: 'wechat', title: '查看小李的聊天', source: 'wechat', enabled: true };
+  const page = probe('pages/task/TaskPage.ets', 'TaskPage', [
+    'taskCardRenderKey', 'taskRowRenderKey', 'syncTaskContextDraft', 'setTaskContextDraft',
+    'removeTaskContextDraft', 'clearTaskContextSaveTimer', 'setTaskContextSaveTimerId',
+    'removeTaskContextSaveTimerId', 'taskContextSaveTimerId', 'persistTaskContextDraft', 'flushTaskContextDrafts'
+  ], { ArkJSON: JSON, CARD_CONTEXT_SAVE_DELAY_MS: 350,
+    setTimeout: fn => { pending = fn; return 1; }, clearTimeout: () => { pending = undefined; },
+    WorkflowStorage: { updateTaskContextValue: (_dir, id, key, value) => {
+      assert.equal(id, original.id); assert.equal(key, 'contact_name'); saved.push(value);
+      return [{ ...original, title: '查看' + value + '的聊天' }];
+    } }
+  });
+  Object.assign(page, { filesDir: fixture, tasks: [original], cardContextDrafts: {}, cardContextSaveTimerIds: {},
+    cardContextRenderVersion: 1, isTaskExecutionBusy: () => false, invalidateFileStats: noop });
+  page.syncTaskContextDraft(original.id, 'zhang', { offset: 0, value: 'zhang' });
+  assert.equal(pending, undefined);
+  page.syncTaskContextDraft(original.id, '张', { offset: -1, value: '' });
+  page.syncTaskContextDraft(original.id, '张san', { offset: 1, value: 'san' });
+  pending(); // Pause on the second syllable while the first character autosaves.
+  assert.deepEqual(saved, ['张']);
+  assert.equal(page.taskCardRenderKey(page.tasks[0]), page.taskCardRenderKey(original));
+  assert.notEqual(page.taskRowRenderKey(page.tasks[0]), page.taskRowRenderKey(original));
+  for (const name of ['张三', '小李', '', '小陈🌙']) {
+    page.syncTaskContextDraft(original.id, name);
+    assert.equal(page.flushTaskContextDrafts(), true);
+    assert.equal(pending, undefined);
+  }
+  assert.deepEqual(saved, ['张', '张三', '小李', '', '小陈🌙']);
+});
 test('async catalog preserves file counts/order and reads metadata only', async () => {
   const dir = path.join(fixture, 'workflows');
   fs.mkdirSync(path.join(dir, 'runs/a'), { recursive: true }); fs.mkdirSync(path.join(dir, 'runs/b'), { recursive: true });

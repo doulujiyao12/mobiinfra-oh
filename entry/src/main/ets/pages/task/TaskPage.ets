@@ -151,7 +151,9 @@ export struct TaskPage {
   @State flowRenderSteps: WorkflowStep[] = [];
   @State flowStructureBusy: boolean = false;
   @State editorContextText: string = '{}';
-  @State cardContextDrafts: Record<string, string> = {};
+  // TextInput owns the live editing buffer and IME selection. Drafts only seed
+  // newly mounted fields and supply committed text to save/run/navigation.
+  private cardContextDrafts: Record<string, string> = {};
   @State cardContextRenderVersion: number = 0;
   @State workflowNameDraft: string = '';
   @State workflowDescriptionDraft: string = '';
@@ -393,7 +395,6 @@ export struct TaskPage {
   private taskCardRenderKey(task: WorkflowTask): string {
     let keyParts: string[] = [
       task.id,
-      task.title,
       task.source,
       task.enabled ? '1' : '0',
       task.lastStatus,
@@ -405,7 +406,7 @@ export struct TaskPage {
   }
 
   private taskRowRenderKey(task: WorkflowTask): string {
-    return this.taskCardRenderKey(task) + '|' + (this.runningTaskId === task.id ? 'running' : 'idle');
+    return ArkJSON.stringify([this.taskCardRenderKey(task), task.title, this.runningTaskId === task.id ? 'running' : 'idle']);
   }
 
   private taskContextMap(task: WorkflowTask): WorkflowJsonMap | null {
@@ -532,17 +533,15 @@ export struct TaskPage {
     return flushed;
   }
 
-  private syncTaskContextDraft(task: WorkflowTask, value: string): void {
-    this.clearTaskContextSaveTimer(task.id);
-    if (value === this.taskContactNameOriginalText(task)) {
-      this.removeTaskContextDraft(task.id);
+  private syncTaskContextDraft(taskId: string, value: string, preview?: PreviewText): void {
+    if (preview && preview.value.length > 0) {
       return;
     }
-    this.setTaskContextDraft(task.id, value);
+    this.clearTaskContextSaveTimer(taskId);
+    this.setTaskContextDraft(taskId, value);
     if (this.isTaskExecutionBusy()) {
       return;
     }
-    let taskId = task.id;
     let timerId = setTimeout(() => {
       this.removeTaskContextSaveTimerId(taskId);
       this.persistTaskContextDraft(taskId, value);
@@ -1057,7 +1056,7 @@ export struct TaskPage {
     }
     promptAction.showDialog({
       title: '删除 Workflow',
-      message: '将删除“' + task.title + '”及其配置文件。此操作不可恢复。',
+      message: '将删除“' + (this.findTask(task.id)?.title ?? task.title) + '”及其配置文件。此操作不可恢复。',
       buttons: [
         { text: '取消', color: AppTheme.dialogText('#666666') },
         { text: '删除', color: AppTheme.dialogText('#FF4D4F') }
@@ -4012,9 +4011,9 @@ export struct TaskPage {
         .backgroundColor($r('app.color.ui_surface_soft'))
         .borderRadius(12)
         .padding({ left: 12, right: 12 })
-        .enabled(!this.isTaskExecutionBusy())
-        .onChange((val: string) => { this.syncTaskContextDraft(task, val); })
+        .onChange((value: string, preview?: PreviewText): void => { this.syncTaskContextDraft(task.id, value, preview); })
     }
+    .enabled(!this.isTaskExecutionBusy())
     .width('100%')
   }
 
@@ -4029,7 +4028,7 @@ export struct TaskPage {
   @Builder TaskCard(task: WorkflowTask) {
     Column({ space: 12 }) {
       Row({ space: 16 }) {
-        Text(task.title).fontSize(17).fontWeight(FontWeight.Medium)
+        Text(this.findTask(task.id)?.title ?? task.title).fontSize(17).fontWeight(FontWeight.Medium)
           .fontColor($r('app.color.ui_text_primary')).layoutWeight(1)
           .maxLines(3).textOverflow({ overflow: TextOverflow.Ellipsis })
         Toggle({ type: ToggleType.Switch, isOn: task.enabled })
