@@ -1,6 +1,6 @@
 const $ = id => document.getElementById(id);
 let snapshot; let projects = []; let dirty = false; let working = false;
-let sharingStatus; let sharingAction = false; let sharingCheck = false; let sharingOptions = '';
+let sharingStatus; let sharingAction = ''; let sharingCheck = false; let sharingOptions = '';
 const titles = { setup: '让手机连接你的开发电脑', pairing: '与自己的手机安全配对', devices: '设备和任务，一眼掌握', terminal: '你熟悉的终端，同样可用', updates: '保持最新，继续协作' };
 function notice(message, error = false) { $('notice').textContent = message; $('notice').hidden = !message; $('notice').classList.toggle('error', error); }
 function errorText(error) { return error.message.replace(/^Error invoking remote method '[^']+': (?:Error: )?/, ''); }
@@ -85,9 +85,9 @@ function renderSharing() {
   $('desktopSharing').hidden = !sharingStatus;
   if (!sharingStatus) return;
   const labels = { ready: '共享已启用', shared: '共享已启用', available: '共享可用', restart: '需要重启',
-    private: '需要重启', start: '可以启用', off: '可以启用', starting: '正在切换',
-    unavailable: '暂不可用', unknown: '待确认', unsupported: '暂不可用' };
-  $('sharingBadge').textContent = sharingAction ? '正在切换' : labels[sharingStatus.state] || '待确认';
+    private: '需要重启', start: '可以启用', off: '可以启用', starting: '正在切换', stopping: '正在关闭',
+    stale: '存在残留', unavailable: '暂不可用', unknown: '待确认', unsupported: '暂不可用' };
+  $('sharingBadge').textContent = sharingAction === 'stop' ? '正在关闭' : sharingAction ? '正在切换' : labels[sharingStatus.state] || '待确认';
   $('sharingBadge').classList.toggle('good', ['ready', 'shared', 'available'].includes(sharingStatus.state));
   $('sharingMessage').textContent = sharingStatus.message;
   const mac = sharingStatus.platform === 'darwin';
@@ -95,12 +95,15 @@ function renderSharing() {
   $('startSharing').textContent = mac ?
     (sharingStatus.state === 'restart' ? '重启 ChatGPT 并启用共享' : '以共享模式打开 ChatGPT') :
     (sharingStatus.state === 'private' ? '重启并共享' : '以共享方式打开');
-  $('startSharing').disabled = sharingAction;
-  $('checkSharing').disabled = sharingAction || sharingCheck;
+  $('startSharing').disabled = Boolean(sharingAction);
+  $('stopSharing').hidden = !sharingStatus.canStop;
+  $('stopSharing').textContent = sharingStatus.stopKind === 'stale' ? '清理残留共享' : '结束 Codex 共享';
+  $('stopSharing').disabled = Boolean(sharingAction);
+  $('checkSharing').disabled = Boolean(sharingAction) || sharingCheck;
   const sessions = (snapshot?.tasks || []).filter(task => task.sharedThread);
   const select = $('sharingThread'); const selected = select.value;
   $('sharingThreadField').hidden = !mac || !sharingStatus.canStart || !sessions.length;
-  select.disabled = sharingAction;
+  select.disabled = Boolean(sharingAction);
   const options = JSON.stringify(sessions.map(task => [task.id, task.title]));
   if (options !== sharingOptions) {
     sharingOptions = options;
@@ -114,21 +117,31 @@ async function refreshSharing() {
   sharingCheck = true;
   try { sharingStatus = await window.companion.desktopSharing('status'); }
   catch (error) {
-    sharingStatus = { state: 'unavailable', message: '暂时无法读取桌面共享状态，请重新检查。', canStart: false };
+    sharingStatus = { state: 'unavailable', message: '暂时无法读取桌面共享状态，请重新检查。', canStart: false, canStop: false };
     throw error;
   }
   finally { sharingCheck = false; renderSharing(); }
 }
 $('startSharing').addEventListener('click', async () => {
   if (sharingAction || working) return;
-  sharingAction = true; renderSharing();
+  sharingAction = 'start'; renderSharing();
   try {
     const threadId = sharingStatus?.platform === 'darwin' ? $('sharingThread').value || null : null;
     const result = await window.companion.desktopSharing('start', threadId);
     sharingStatus = result;
     if (result?.message) notice(result.message);
   } catch (error) { notice(errorText(error), true); }
-  finally { sharingAction = false; renderSharing(); }
+  finally { sharingAction = ''; renderSharing(); }
+});
+$('stopSharing').addEventListener('click', async () => {
+  if (sharingAction || working) return;
+  sharingAction = 'stop'; renderSharing();
+  try {
+    const result = await window.companion.desktopSharing('stop');
+    sharingStatus = result;
+    if (result?.message && !result.canceled) notice(result.message);
+  } catch (error) { notice(errorText(error), true); }
+  finally { sharingAction = ''; renderSharing(); }
 });
 $('checkSharing').addEventListener('click', () => refreshSharing().catch(error => notice(errorText(error), true)));
 window.addEventListener('focus', () => { if (!working && !sharingAction) refreshSharing().catch(() => {}); });

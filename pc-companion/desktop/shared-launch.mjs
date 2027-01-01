@@ -2,10 +2,11 @@ import path from 'node:path';
 import { execFile, fork, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { readFile } from 'node:fs/promises';
+import { setTimeout as delay } from 'node:timers/promises';
 import { DesktopIpc } from '../../bridge/codex/desktop-ipc.mjs';
 import { DaemonRpc } from '../../bridge/codex/daemon-rpc.mjs';
 import { validatedDaemonSocket } from '../../bridge/codex/daemon-discovery.mjs';
-import { desktopLaunchArgs, sharedDesktopState } from '../host/shared-desktop.mjs';
+import { clearSharedDesktopFiles, desktopLaunchArgs, listSharedDesktopFolders, sharedDesktopRecord, sharedDesktopState } from '../host/shared-desktop.mjs';
 
 const exec = promisify(execFile);
 // Resolve the registered GUI, then correlate its own local app-server child tree.
@@ -50,6 +51,67 @@ if ($roots.Count -eq 1) {
 $result | ConvertTo-Json -Compress
 `;
 
+const residualInspectScript = String.raw`
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+$sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+$session = [Diagnostics.Process]::GetCurrentProcess().SessionId
+$shareRoot = [IO.Path]::GetFullPath($env:CM_SHARE_ROOT).TrimEnd('\')
+$shareSlash = $shareRoot.Replace('\', '/')
+$workerPid = [int]$env:CM_WORKER_PID
+$backendPid = [int]$env:CM_BACKEND_PID
+$workerExe = $env:CM_WORKER_EXE
+$backendExe = $env:CM_BACKEND_EXE
+$matched = @()
+foreach ($proc in @(Get-CimInstance Win32_Process -Filter "SessionId=$session")) {
+  if (!$proc.CommandLine -or !$proc.ExecutablePath) { continue }
+  $cmd = $proc.CommandLine
+  $exe = $proc.ExecutablePath
+  $name = [IO.Path]::GetFileName($exe)
+  $isWorker = $cmd -match '(?:^|\s)desktop-share-worker(?:\s|$)' -and
+    (($workerExe -and $exe -ieq $workerExe) -or $name -ieq 'node.exe') -and
+    (($workerPid -gt 0 -and $proc.ProcessId -eq $workerPid) -or ($backendExe -and $cmd.IndexOf($backendExe, [StringComparison]::OrdinalIgnoreCase) -ge 0))
+  $isBackend = $cmd -match '\bapp-server\b' -and $cmd -match '--listen[= ]+unix://' -and
+    ($cmd.IndexOf($shareRoot, [StringComparison]::OrdinalIgnoreCase) -ge 0 -or $cmd.IndexOf($shareSlash, [StringComparison]::OrdinalIgnoreCase) -ge 0) -and
+    (($backendExe -and $exe -ieq $backendExe) -or $name -ieq 'codex.exe' -or ($backendPid -gt 0 -and $proc.ProcessId -eq $backendPid))
+  if (!$isWorker -and !$isBackend) { continue }
+  $owner = Invoke-CimMethod -InputObject $proc -MethodName GetOwnerSid
+  if ($owner.ReturnValue -ne 0 -or $owner.Sid -ne $sid) { continue }
+  $matched += @{ pid = [int]$proc.ProcessId; role = $(if ($isWorker) { 'worker' } else { 'backend' }); executable = $exe }
+}
+@{ pids = @($matched | ForEach-Object { $_.pid }); items = $matched } | ConvertTo-Json -Compress
+`;
+
+const terminateResidualScript = String.raw`
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+$sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+$session = [Diagnostics.Process]::GetCurrentProcess().SessionId
+$shareRoot = [IO.Path]::GetFullPath($env:CM_SHARE_ROOT).TrimEnd('\')
+$shareSlash = $shareRoot.Replace('\', '/')
+$workerExe = $env:CM_WORKER_EXE
+$backendExe = $env:CM_BACKEND_EXE
+$targets = @($env:CM_TARGET_PIDS -split ',' | Where-Object { $_ -match '^\d+$' } | ForEach-Object { [int]$_ })
+$stopped = @()
+foreach ($proc in @(Get-CimInstance Win32_Process -Filter "SessionId=$session")) {
+  if ($targets -notcontains [int]$proc.ProcessId) { continue }
+  if (!$proc.CommandLine -or !$proc.ExecutablePath) { continue }
+  $cmd = $proc.CommandLine
+  $exe = $proc.ExecutablePath
+  $name = [IO.Path]::GetFileName($exe)
+  $isWorker = $cmd -match '(?:^|\s)desktop-share-worker(?:\s|$)' -and (($workerExe -and $exe -ieq $workerExe) -or $name -ieq 'node.exe')
+  $isBackend = $cmd -match '\bapp-server\b' -and $cmd -match '--listen[= ]+unix://' -and
+    ($cmd.IndexOf($shareRoot, [StringComparison]::OrdinalIgnoreCase) -ge 0 -or $cmd.IndexOf($shareSlash, [StringComparison]::OrdinalIgnoreCase) -ge 0) -and
+    (($backendExe -and $exe -ieq $backendExe) -or $name -ieq 'codex.exe')
+  if (!$isWorker -and !$isBackend) { continue }
+  $owner = Invoke-CimMethod -InputObject $proc -MethodName GetOwnerSid
+  if ($owner.ReturnValue -ne 0 -or $owner.Sid -ne $sid) { continue }
+  Stop-Process -Id $proc.ProcessId -Force -ErrorAction SilentlyContinue
+  $stopped += [int]$proc.ProcessId
+}
+@{ stopped = $stopped } | ConvertTo-Json -Compress
+`;
+
 async function powershell(script, extra = {}, timeout = 12000) {
   const system = path.join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0');
   const env = { ...process.env, ...extra, PSModulePath: path.join(system, 'Modules') };
@@ -59,10 +121,58 @@ async function powershell(script, extra = {}, timeout = 12000) {
 }
 export const inspectWindowsDesktop = async () => JSON.parse(await powershell(inspectScript));
 
-export function classifyDesktop(info, active, legacy) {
+export async function inspectWindowsResidual(directory, record = sharedDesktopRecord(directory), info = null, force = false) {
+  const folders = listSharedDesktopFolders(directory);
+  const hasFiles = Boolean(record || folders.length);
+  if (!hasFiles && !force) return { pids: [], hasFiles: false };
+  try {
+    const raw = JSON.parse(await powershell(residualInspectScript, {
+      CM_SHARE_ROOT: path.resolve(directory, 'share'),
+      CM_WORKER_PID: String(record?.workerPid || 0),
+      CM_BACKEND_PID: String(record?.backendPid || 0),
+      CM_WORKER_EXE: record?.workerExec || '',
+      CM_BACKEND_EXE: record?.cli || info?.cli || ''
+    }));
+    const pids = Array.isArray(raw.pids) ? raw.pids.filter(pid => Number.isSafeInteger(pid) && pid > 0) : [];
+    return { pids, hasFiles };
+  } catch {
+    return { pids: [], hasFiles };
+  }
+}
+
+export async function terminateWindowsResidual(directory, pids, record = sharedDesktopRecord(directory), info = null) {
+  const unique = [...new Set((pids || []).filter(pid => Number.isSafeInteger(pid) && pid > 0))];
+  if (!unique.length) return { stopped: [] };
+  return JSON.parse(await powershell(terminateResidualScript, {
+    CM_SHARE_ROOT: path.resolve(directory, 'share'),
+    CM_TARGET_PIDS: unique.join(','),
+    CM_WORKER_EXE: record?.workerExec || '',
+    CM_BACKEND_EXE: record?.cli || info?.cli || ''
+  }));
+}
+
+export function classifyDesktop(info, active, legacy, residual = null) {
+  if (info.count === 1 && info.pid && info.pid === active?.pid) {
+    return { state:'shared', text:'桌面已接入共享后台。请在手机打开同一项目的原会话。', canStop: true, stopKind: 'active' };
+  }
+  if (residual?.pids?.length) {
+    return {
+      state: 'stale',
+      text: '检测到残留的 ClawMate 共享后台进程（PID ' + residual.pids.join(', ') + '）。点击「清理残留共享」可安全结束并清理。',
+      canStop: true,
+      stopKind: 'stale'
+    };
+  }
+  if (residual?.hasFiles) {
+    return {
+      state: 'stale',
+      text: '检测到残留的共享状态文件或控制 socket。点击「清理残留共享」清除后即可重新启用。',
+      canStop: true,
+      stopKind: 'stale'
+    };
+  }
   if (!info.executable) return { state:'unsupported', text:'未找到可自动重启的 Windows 版 Codex 桌面。' };
   if (info.count === 0) return { state:'off', text:'桌面未运行。可以直接以共享方式打开。' };
-  if (info.count === 1 && info.pid && info.pid === active?.pid) return { state:'shared', text:'桌面已接入共享后台。请在手机打开同一项目的原会话。' };
   if (info.count !== 1 || info.custom) return { state:'unknown', text:'检测到多个实例或自定义启动参数，请保留当前启动方式。' };
   if (legacy) return { state:'available', text:'检测到桌面共享通道。请在手机打开原会话。' };
   if (info.stdio && info.visible) return { state:'private', text:'当前桌面使用独立连接，手机无法实时接入这里打开的会话。' };
@@ -72,6 +182,7 @@ export function classifyDesktop(info, active, legacy) {
 export async function probeSharing(directory) {
   if (process.platform !== 'win32') return { state:'notApplicable', text:'自动重启适用于 Windows 桌面。' };
   const info = await inspectWindowsDesktop();
+  const record = sharedDesktopRecord(directory);
   let active = sharedDesktopState(directory);
   if (active?.pid === info.pid && active) {
     const socket = await validatedDaemonSocket(active.socket);
@@ -85,17 +196,87 @@ export async function probeSharing(directory) {
     const ipc = new DesktopIpc();
     try { await ipc.connect(); legacy = true; } catch {} finally { ipc.close(); }
   }
-  return { ...classifyDesktop(info, active, legacy), info };
+  const isActiveShared = info.count === 1 && info.pid && info.pid === active?.pid;
+  const residual = isActiveShared ? null : await inspectWindowsResidual(directory, record, info);
+  return { ...classifyDesktop(info, active, legacy, residual), info, record, residual };
 }
 
-async function closeWindow(info) {
+async function closeWindow(info, mode = 'switch') {
   const script = await readFile(new URL('./quit-codex.ps1', import.meta.url), 'utf8');
   let result;
   try {
     result = await powershell(script, {CM_DESKTOP_PID:String(info.pid), CM_DESKTOP_CREATED:info.created,
       CM_DESKTOP_EXE:info.executable}, 60000);
   } catch { result = 'unavailable'; }
-  if (result !== 'closed') throw new Error('Codex 尚未正常退出。请保存工作，通过桌面菜单退出后，再点击「以共享方式打开」。');
+  if (result !== 'closed') {
+    throw new Error(mode === 'stop' ?
+      'Codex 尚未正常退出。请保存工作，通过桌面菜单手动关闭 Codex 后重试。' :
+      'Codex 尚未正常退出。请保存工作，通过桌面菜单退出后，再点击「以共享方式打开」。');
+  }
+}
+
+export async function stopWindowsSharing({
+  directory,
+  consent,
+  probe = probeSharing,
+  close = info => closeWindow(info, 'stop'),
+  inspect = inspectWindowsDesktop,
+  inspectResidual = inspectWindowsResidual,
+  terminateResidual = terminateWindowsResidual,
+  cleanupFiles = clearSharedDesktopFiles,
+  wait = delay,
+  now = Date.now
+}) {
+  const before = await probe(directory);
+  if (!before.canStop) return { ...before, message: before.text, canceled: true };
+  if (!await consent(before)) return { ...before, message: before.text, canceled: true };
+
+  if (before.stopKind === 'active') {
+    const current = await inspect();
+    if (current.count === 1 && current.pid === before.info?.pid) {
+      await close(current);
+    } else if (current.count !== 0) {
+      throw new Error('确认期间 Codex 实例发生变化，请重新检查共享状态。');
+    }
+    const deadline = now() + 5000;
+    let remaining = await inspectResidual(directory, before.record, before.info, true);
+    while (remaining.pids.length && now() < deadline) {
+      await wait(250);
+      remaining = await inspectResidual(directory, before.record, before.info, true);
+    }
+    if (remaining.pids.length) {
+      await terminateResidual(directory, remaining.pids, before.record, before.info);
+      const killDeadline = now() + 3000;
+      do {
+        await wait(200);
+        remaining = await inspectResidual(directory, before.record, before.info, true);
+      } while (remaining.pids.length && now() < killDeadline);
+      if (remaining.pids.length) {
+        throw new Error('残留的 ClawMate 共享进程未能退出（PID ' + remaining.pids.join(', ') + '），请手动结束后重试。');
+      }
+    }
+    cleanupFiles(directory);
+  } else {
+    let remaining = await inspectResidual(directory, before.record, before.info, true);
+    if (remaining.pids.length) {
+      await terminateResidual(directory, remaining.pids, before.record, before.info);
+      const killDeadline = now() + 3000;
+      do {
+        await wait(200);
+        remaining = await inspectResidual(directory, before.record, before.info, true);
+      } while (remaining.pids.length && now() < killDeadline);
+      if (remaining.pids.length) {
+        throw new Error('残留的 ClawMate 共享进程未能退出（PID ' + remaining.pids.join(', ') + '），请手动结束后重试。');
+      }
+    }
+    cleanupFiles(directory);
+  }
+
+  const after = await probe(directory);
+  return {
+    ...after,
+    message: before.stopKind === 'active' ? '已结束 Codex 共享并关闭 Codex 桌面。' : '已清理残留的共享进程与文件。'
+  };
 }
 
 function next(worker, kind, timeout) {

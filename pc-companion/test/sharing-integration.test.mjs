@@ -15,7 +15,7 @@ function desktop(platform) {
   const handlers = new Map();
   const calls = [];
   const profile = { executable: '/installed/codex', home: '/profiles/codex home' };
-  const state = { consent: true, tasks: [{ id: thread, sharedThread: true, status: 'idle' }], shared: false };
+  const state = { consent: true, tasks: [{ id: thread, sharedThread: true, status: 'idle' }], shared: false, stale: false };
   const webContents = { mainFrame: { url: new URL('../desktop/ui/index.html', import.meta.url).href } };
   const event = { sender: webContents, senderFrame: webContents.mainFrame };
   const context = vm.createContext({
@@ -31,7 +31,10 @@ function desktop(platform) {
     createRequire: () => () => ({ createReadStream }),
     probeSharing: async () => {
       calls.push(['windows-status']);
-      return { state: state.shared ? 'shared' : 'private', text: 'Windows status' };
+      if (state.stale) return { state: 'stale', text: 'Windows stale', canStop: true, stopKind: 'stale' };
+      return state.shared ?
+        { state: 'shared', text: 'Windows shared', canStop: true, stopKind: 'active' } :
+        { state: 'private', text: 'Windows status', canStop: false };
     },
     switchDesktop: async options => {
       calls.push(['windows-start']);
@@ -41,14 +44,38 @@ function desktop(platform) {
       state.shared = true;
       return 'Windows shared';
     },
+    stopWindowsSharing: async options => {
+      calls.push(['windows-stop']);
+      const before = state.stale ?
+        { state: 'stale', text: 'Windows stale', canStop: true, stopKind: 'stale' } :
+        { state: 'shared', text: 'Windows shared', canStop: true, stopKind: 'active' };
+      if (!await options.consent(before)) return { ...before, canceled: true };
+      if (state.pause) await state.pause;
+      state.shared = false; state.stale = false;
+      return { state: 'off', text: '桌面未运行。', message: before.stopKind === 'stale' ? '已清理残留' : '已结束共享', canStop: false };
+    },
     MacDesktopSharing: class {
       constructor() { assert.equal(platform, 'darwin'); }
-      async status(value) { calls.push(['mac-status', value]); return { state: 'restart', message: 'Mac status', canStart: true }; }
+      async status(value) {
+        calls.push(['mac-status', value]);
+        if (state.stale) return { state: 'stale', message: 'Mac stale', canStart: false, canStop: true, stopKind: 'stale' };
+        if (state.shared) return { state: 'ready', message: 'Mac ready', canStart: false, canStop: true, stopKind: 'active' };
+        return { state: 'restart', message: 'Mac status', canStart: true, canStop: false };
+      }
       async restart(value, id, confirm) {
         calls.push(['mac-start', value, id]);
-        if (!await confirm(true)) return { state: 'restart', message: 'Mac status', canStart: true };
+        if (!await confirm(true)) return { state: 'restart', message: 'Mac status', canStart: true, canStop: false };
         if (state.pause) await state.pause;
-        return { state: 'ready', message: 'Mac shared', canStart: false };
+        state.shared = true;
+        return { state: 'ready', message: 'Mac shared', canStart: false, canStop: true, stopKind: 'active' };
+      }
+      async stop(value, confirm) {
+        calls.push(['mac-stop', value]);
+        const kind = state.stale ? 'stale' : 'active';
+        if (!await confirm({ kind })) return { state: state.stale ? 'stale' : 'ready', message: 'canceled', canStart: false, canStop: true, stopKind: kind, canceled: true };
+        if (state.pause) await state.pause;
+        state.shared = false; state.stale = false;
+        return { state: 'start', message: kind === 'stale' ? '已清理残留' : '已结束共享', canStart: true, canStop: false };
       }
     },
     testWindow: { webContents },
@@ -107,6 +134,36 @@ for (const platform of ['win32', 'darwin']) {
   });
 }
 
+for (const platform of ['win32', 'darwin']) {
+  test(platform + ' supports stopping active sharing even with running tasks (with warning) and cleaning stale residuals', async () => {
+    const fixture = desktop(platform);
+    fixture.state.shared = true;
+    fixture.state.tasks = [{ status: 'running' }];
+    const stopped = await fixture.invoke('stop');
+    assert.equal(stopped.canStop, false);
+    assert.equal(stopped.canStart, true);
+    const confirmCall = fixture.calls.find(call => call[0] === 'confirm');
+    assert.equal(confirmCall[1].type, 'warning');
+    assert.match(confirmCall[1].message, /结束 Codex 共享/);
+    assert.match(confirmCall[1].detail, /1 个任务正在执行/);
+
+    fixture.calls.length = 0;
+    fixture.state.stale = true;
+    fixture.state.tasks = [];
+    const cleaned = await fixture.invoke('stop');
+    assert.equal(cleaned.canStop, false);
+    const staleConfirm = fixture.calls.find(call => call[0] === 'confirm');
+    assert.match(staleConfirm[1].message, /清理残留/);
+
+    // Cancellation leaves state intact.
+    fixture.state.shared = true;
+    fixture.state.consent = false;
+    const canceled = await fixture.invoke('stop');
+    assert.equal(canceled.canceled, true);
+    assert.equal(fixture.state.shared, true);
+  });
+}
+
 test('Mac rejects invalid or unknown original threads before requesting a restart', async () => {
   const fixture = desktop('darwin');
   await assert.rejects(fixture.invoke('start', 'bad-thread'), /无效/);
@@ -139,9 +196,13 @@ function renderer(platform) {
       desktopSharing: async (method, id) => {
         calls.push([method, id]);
         if (platform === 'linux') return null;
-        return { platform, ...status, ...(method === 'start' ? {
-          state: platform === 'darwin' ? 'ready' : 'shared', message: 'Shared', canStart: false
-        } : {}) };
+        if (method === 'start') {
+          return { platform, state: platform === 'darwin' ? 'ready' : 'shared', message: 'Shared', canStart: false, canStop: true, stopKind: 'active' };
+        }
+        if (method === 'stop') {
+          return { platform, state: platform === 'darwin' ? 'start' : 'off', message: 'Stopped', canStart: true, canStop: false };
+        }
+        return { platform, ...status, canStop: false };
       }
     } },
     Option: function(text, value) { this.text = text; this.value = value; },
@@ -151,18 +212,26 @@ function renderer(platform) {
 }
 
 for (const platform of ['win32', 'darwin', 'linux']) {
-  test(platform + ' displays the shared UI and sends the appropriate restart request', async () => {
+  test(platform + ' displays the shared UI and sends start and stop requests', async () => {
     const { nodes, calls } = renderer(platform);
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(nodes.get('desktopSharing').hidden, platform === 'linux');
     if (platform === 'linux') return;
     assert.equal(nodes.get('sharingThreadField').hidden, platform !== 'darwin');
     assert.equal(nodes.get('startSharing').hidden, false);
+    assert.equal(nodes.get('stopSharing').hidden, true);
     nodes.get('sharingThread').value = thread;
     await nodes.get('startSharing').handlers.click();
     assert.equal(calls.find(call => call[0] === 'start')[1], platform === 'darwin' ? thread : null);
     assert.equal(nodes.get('notice').textContent, 'Shared');
     assert.equal(nodes.get('startSharing').hidden, true);
     assert.equal(nodes.get('startSharing').disabled, false);
+    assert.equal(nodes.get('stopSharing').hidden, false);
+    assert.equal(nodes.get('stopSharing').textContent, '结束 Codex 共享');
+    await nodes.get('stopSharing').handlers.click();
+    assert.ok(calls.some(call => call[0] === 'stop'));
+    assert.equal(nodes.get('notice').textContent, 'Stopped');
+    assert.equal(nodes.get('stopSharing').hidden, true);
+    assert.equal(nodes.get('startSharing').hidden, false);
   });
 }

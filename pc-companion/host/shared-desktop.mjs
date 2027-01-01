@@ -1,7 +1,7 @@
 import http from 'node:http';
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, unlinkSync, rmdirSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, unlinkSync, rmdirSync } from 'node:fs';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { DaemonRpc } from '../../bridge/codex/daemon-rpc.mjs';
@@ -16,12 +16,43 @@ export function desktopLaunchArgs(env = process.env) {
   const profile = env.CODEX_ELECTRON_USER_DATA_PATH;
   return profile && path.isAbsolute(profile) ? ['--user-data-dir=' + profile] : [];
 }
-export function sharedDesktopState(directory) {
+export function sharedDesktopRecord(directory) {
   try {
     const state = JSON.parse(readFileSync(statePath(directory), 'utf8'));
-    if (!/^[a-f0-9]{12}$/.test(state.id) || !Number.isSafeInteger(state.pid) || state.pid < 1) return null;
-    return { ...state, socket: path.join(directory, 'share', state.id, 's') };
+    if (!/^[a-f0-9]{12}$/.test(state.id)) return null;
+    const pid = Number.isSafeInteger(state.pid) && state.pid >= 1 ? state.pid : 0;
+    const workerPid = Number.isSafeInteger(state.workerPid) && state.workerPid >= 1 ? state.workerPid : 0;
+    const backendPid = Number.isSafeInteger(state.backendPid) && state.backendPid >= 1 ? state.backendPid : 0;
+    if (!pid && !workerPid && !backendPid) return null;
+    const cli = typeof state.cli === 'string' && path.isAbsolute(state.cli) ? state.cli : '';
+    const workerExec = typeof state.workerExec === 'string' && path.isAbsolute(state.workerExec) ? state.workerExec : '';
+    return { ...state, id: state.id, pid, workerPid, backendPid, cli, workerExec, socket: path.join(directory, 'share', state.id, 's') };
   } catch { return null; }
+}
+export function sharedDesktopState(directory) {
+  const record = sharedDesktopRecord(directory);
+  return record?.pid ? record : null;
+}
+export function listSharedDesktopFolders(directory) {
+  const root = path.join(directory, 'share');
+  try {
+    return readdirSync(root).filter(name => {
+      if (!/^[a-f0-9]{12}$/.test(name)) return false;
+      try {
+        const stat = lstatSync(path.join(root, name));
+        return stat.isDirectory() && !stat.isSymbolicLink();
+      } catch { return false; }
+    });
+  } catch { return []; }
+}
+export function clearSharedDesktopFiles(directory) {
+  const root = path.join(directory, 'share');
+  try { unlinkSync(statePath(directory)); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+  for (const id of listSharedDesktopFolders(directory)) {
+    const folder = path.join(root, id);
+    try { unlinkSync(path.join(folder, 's')); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+    try { rmdirSync(folder); } catch (error) { if (!['ENOENT', 'ENOTEMPTY'].includes(error.code)) throw error; }
+  }
 }
 
 // The desktop can use a WebSocket URL. Only its process receives this random URL.
@@ -36,6 +67,11 @@ export async function prepareSharedDesktop(directory, cli, environment = process
   });
   let backendError;
   backend.once('error', error => { backendError = error; });
+  const writeRecord = pid => writePrivate(statePath(directory), {
+    id, pid, workerPid: process.pid, backendPid: backend.pid || 0,
+    cli: path.resolve(cli), workerExec: process.execPath
+  });
+  if (backend.pid) writeRecord(0);
   const secretPath = '/' + randomBytes(32).toString('hex');
   const relay = http.createServer((_req, res) => { res.writeHead(404); res.end(); });
   relay.headersTimeout = 5000;
@@ -50,7 +86,7 @@ export async function prepareSharedDesktop(directory, cli, environment = process
     for (const client of sockets) client.destroy();
     relay.close();
     if (backend.exitCode === null && !backend.killed) backend.kill();
-    if (sharedDesktopState(directory)?.id === id) { try { unlinkSync(statePath(directory)); } catch {} }
+    if (sharedDesktopRecord(directory)?.id === id) { try { unlinkSync(statePath(directory)); } catch {} }
   }
   backend.once('close', () => {
     close();
@@ -71,8 +107,8 @@ export async function prepareSharedDesktop(directory, cli, environment = process
     }
     if (!verified) throw new Error('当前 Codex 无法建立经过验证的共享后台。');
     await new Promise((resolve, reject) => { relay.once('error', reject); relay.listen(0, '127.0.0.1', resolve); });
-    return { url: 'ws://127.0.0.1:' + relay.address().port + secretPath, accepted, close,
-      activate(pid) { if (closed) throw new Error('共享后台已退出。'); writePrivate(statePath(directory), { id, pid }); } };
+    return { id, backendPid: backend.pid || 0, url: 'ws://127.0.0.1:' + relay.address().port + secretPath, accepted, close,
+      activate(pid) { if (closed) throw new Error('共享后台已退出。'); writeRecord(pid); } };
   } catch (error) { close(); throw error; }
 }
 
@@ -81,7 +117,10 @@ export async function sharedDesktopWorker(directory, cli) {
   if (!process.send || !cli) throw new Error('需要由连接器启动共享桌面。');
   let transport, desktop;
   const abandon = () => { if (!desktop) transport?.close(); };
+  const shutdown = () => { transport?.close(); };
   process.once('disconnect', abandon);
+  process.once('SIGTERM', shutdown);
+  process.once('SIGINT', shutdown);
   try {
     transport = await prepareSharedDesktop(directory, cli);
     if (!process.connected) { transport.close(); return; }

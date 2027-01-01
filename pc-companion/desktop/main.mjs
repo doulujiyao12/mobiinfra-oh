@@ -13,7 +13,7 @@ import { ReleaseUpdater, quiesceForUpdate, startUpdateJob } from '../host/update
 import { desktopLayout } from './runtime-layout.mjs';
 import { discoverCodexProjects } from '../host/projects.mjs';
 import { createRequire } from 'node:module';
-import { probeSharing, switchDesktop } from './shared-launch.mjs';
+import { probeSharing, stopWindowsSharing, switchDesktop } from './shared-launch.mjs';
 import { MacDesktopSharing } from './macos-sharing.mjs';
 
 const directory = dataDirectory();
@@ -22,7 +22,7 @@ const entry = path.join(path.dirname(fileURLToPath(import.meta.url)), 'ui', 'ind
 const rendererUrl = pathToFileURL(entry).href;
 let window; let tray; let quitting = false; let pairing;
 let updater; let installingUpdate = false;
-const sharing = process.platform === 'darwin' ? new MacDesktopSharing(layout) : null;
+const sharing = process.platform === 'darwin' ? new MacDesktopSharing(layout, directory) : null;
 let sharingProfile;
 const lifecycle = new DesktopLifecycle({ hasTray: () => !!tray,
   confirm: options => window && !window.isDestroyed() ? dialog.showMessageBox(window, options) : dialog.showMessageBox(options),
@@ -44,6 +44,45 @@ function safeAuthUrl(value) {
   return url.href;
 }
 function showWindow() { if (window) { window.show(); window.focus(); } }
+function formatWindowsSharing(probed, message) {
+  return {
+    platform: 'win32',
+    state: probed.state,
+    message: message || probed.message || probed.text,
+    canStart: ['off', 'private'].includes(probed.state),
+    canStop: Boolean(probed.canStop),
+    ...(probed.stopKind ? { stopKind: probed.stopKind } : {}),
+    ...(probed.canceled ? { canceled: true } : {})
+  };
+}
+function stopSharingDialog(kind, appLabel, busyCount) {
+  if (kind === 'stale') {
+    return {
+      type: 'warning',
+      title: '清理残留共享进程',
+      message: '是否清理残留的 Codex 共享进程？',
+      detail: busyCount > 0 ?
+        `注意：当前仍有 ${busyCount} 个任务正在执行或等待确认。确认后将仅结束确认由 ClawMate 启动的残留共享进程并清理失效控制文件，不会影响其他无关程序。` :
+        '将仅结束确认由 ClawMate 启动的残留共享进程并清理失效控制文件，不会影响其他无关程序。',
+      buttons: ['取消', '清理残留'],
+      defaultId: 0,
+      cancelId: 0,
+      noLink: true
+    };
+  }
+  return {
+    type: busyCount > 0 ? 'warning' : 'question',
+    title: '结束 Codex 共享',
+    message: `是否结束 Codex 共享并关闭 ${appLabel}？`,
+    detail: busyCount > 0 ?
+      `注意：当前仍有 ${busyCount} 个任务正在执行或等待确认。结束共享并关闭 ${appLabel} 会中断正在执行的任务，未保存内容可能丢失。` :
+      `将请求 ${appLabel} 正常退出并关闭共享后台，ClawMate 连接服务保持运行。若程序未能自动退出，请手动关闭后重试。`,
+    buttons: ['取消', '结束共享并关闭'],
+    defaultId: 0,
+    cancelId: 0,
+    noLink: true
+  };
+}
 let switchingDesktop = false;
 ipcMain.handle('companion:desktopSharing', async (event, method, threadId) => {
   trusted(event);
@@ -57,8 +96,45 @@ ipcMain.handle('companion:desktopSharing', async (event, method, threadId) => {
       }
       return { platform: 'darwin', ...await sharing.status(sharingProfile) };
     }
-    const { state, text } = await probeSharing(directory);
-    return { platform: 'win32', state, message: text, canStart: ['off', 'private'].includes(state) };
+    return formatWindowsSharing(await probeSharing(directory));
+  }
+  if (method === 'stop') {
+    if (switchingDesktop || installingUpdate) throw new Error('当前无法结束桌面共享。');
+    switchingDesktop = true;
+    try {
+      const readStatus = async () => {
+        trusted(event);
+        if (installingUpdate) throw new Error('正在准备更新，请稍后再结束桌面共享。');
+        await ensureDaemon(directory, layout);
+        const snapshot = await controlRequest(directory, 'status');
+        const busyCount = snapshot.tasks.filter(task => ['starting', 'running', 'waitingApproval', 'stopping', 'releasing'].includes(task.status)).length;
+        return { snapshot, busyCount };
+      };
+      if (sharing) {
+        const { snapshot, busyCount } = await readStatus();
+        sharingProfile = { executable: snapshot.codexExecutable, home: snapshot.codexHome };
+        const result = await sharing.stop(sharingProfile, async ({ kind }) => {
+          const choice = await dialog.showMessageBox(window, stopSharingDialog(kind, 'ChatGPT', busyCount));
+          if (choice.response !== 1 || lifecycle.closing) return false;
+          trusted(event);
+          if (installingUpdate) throw new Error('正在准备更新，请稍后再结束桌面共享。');
+          return true;
+        });
+        return { platform: 'darwin', ...result };
+      }
+      const { busyCount } = await readStatus();
+      const result = await stopWindowsSharing({
+        directory,
+        consent: async before => {
+          const choice = await dialog.showMessageBox(window, stopSharingDialog(before.stopKind, 'Codex', busyCount));
+          if (choice.response !== 1 || lifecycle.closing) return false;
+          trusted(event);
+          if (installingUpdate) throw new Error('正在准备更新，请稍后再结束桌面共享。');
+          return true;
+        }
+      });
+      return formatWindowsSharing(result);
+    } finally { switchingDesktop = false; }
   }
   if (!(method === 'start' || method === 'switch' && !sharing) || switchingDesktop || installingUpdate) {
     throw new Error('当前无法切换桌面连接方式。');
@@ -107,8 +183,7 @@ ipcMain.handle('companion:desktopSharing', async (event, method, threadId) => {
       })).response === 1,
       idle
     });
-    const { state } = await probeSharing(directory);
-    return { platform: 'win32', state, message, canStart: ['off', 'private'].includes(state) };
+    return formatWindowsSharing(await probeSharing(directory), message);
   } finally { switchingDesktop = false; }
 });
 async function createWindow() {

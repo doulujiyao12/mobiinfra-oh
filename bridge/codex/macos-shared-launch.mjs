@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, lstatSync, realpathSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -10,6 +10,7 @@ import WebSocket from 'ws';
 import { secureDaemonSocket } from './daemon-discovery.mjs';
 
 const binary = process.env.CLAWMATE_DESKTOP_CODEX_EXECUTABLE;
+const stateFile = process.env.CLAWMATE_SHARED_STATE_FILE || '';
 const args = process.argv.slice(2);
 const command = args.indexOf('app-server');
 const extra = args.slice(command + 1);
@@ -27,6 +28,24 @@ if (!binary || !path.isAbsolute(binary)) {
   const native = spawn(binary, args, { stdio: 'inherit' });
   native.once('error', () => { process.exitCode = 1; });
   native.once('exit', code => { process.exitCode = code ?? 1; });
+}
+
+function writeState(record) {
+  if (!stateFile || !path.isAbsolute(stateFile)) return;
+  try {
+    mkdirSync(path.dirname(stateFile), { recursive: true, mode: 0o700 });
+    const temp = stateFile + '.' + process.pid + '.tmp';
+    writeFileSync(temp, JSON.stringify(record) + '\n', { mode: 0o600 });
+    renameSync(temp, stateFile);
+  } catch { /* State tracking is advisory; never block desktop startup. */ }
+}
+
+function clearState() {
+  if (!stateFile || !path.isAbsolute(stateFile)) return;
+  try {
+    const current = JSON.parse(readFileSync(stateFile, 'utf8'));
+    if (current?.wrapperPid === process.pid) unlinkSync(stateFile);
+  } catch { /* Ignore missing or already-replaced state files. */ }
 }
 
 async function shareDesktop() {
@@ -52,6 +71,7 @@ async function shareDesktop() {
     closed = true;
     client?.terminate();
     if (backend?.pid && backend.exitCode === null && backend.signalCode === null) backend.kill();
+    else clearState();
     input.close();
     process.stdin.destroy();
   }
@@ -82,8 +102,18 @@ async function shareDesktop() {
     !(explicitListener >= 0 && extra[explicitListener] === '--listen' && index === explicitListener + 1));
   backend = spawn(binary, [...args.slice(0, command + 1), ...forwarded, '--listen', 'unix://'],
     { stdio: ['ignore', 'ignore', 'inherit'] });
-  backend.once('error', () => fail('could not launch the installed Codex'));
-  backend.once('exit', () => fail('the Codex backend exited'));
+  if (backend.pid) {
+    writeState({
+      wrapperPid: process.pid,
+      backendPid: backend.pid,
+      socket,
+      home,
+      executable: binary,
+      startedAt: Date.now()
+    });
+  }
+  backend.once('error', () => { clearState(); fail('could not launch the installed Codex'); });
+  backend.once('exit', () => { clearState(); fail('the Codex backend exited'); });
 
   const deadline = Date.now() + 10000;
   while (!closed && !existsSync(socket) && Date.now() < deadline) await delay(30);

@@ -2,13 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter, once } from 'node:events';
 import { Readable } from 'node:stream';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync } from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { classifyDesktop, switchDesktop } from '../desktop/shared-launch.mjs';
-import { prepareSharedDesktop, sharedDesktopState } from '../host/shared-desktop.mjs';
+import { classifyDesktop, stopWindowsSharing, switchDesktop } from '../desktop/shared-launch.mjs';
+import { clearSharedDesktopFiles, listSharedDesktopFolders, prepareSharedDesktop, sharedDesktopRecord, sharedDesktopState } from '../host/shared-desktop.mjs';
 import { DaemonRpc } from '../../bridge/codex/daemon-rpc.mjs';
 
 function setup() {
@@ -50,6 +50,103 @@ test('prepares before closing and confirms the desktop handshake before reportin
   const {options,log}=setup();
   assert.match(await switchDesktop(options),/已接入/);
   assert.deepEqual(log,['consent','idle','prepare','idle','close','launch','disconnect']);
+});
+
+test('classifyDesktop reports canStop for shared desktop and stale residuals', () => {
+  const { info } = setup();
+  const shared = classifyDesktop({ ...info, stdio: false }, { pid: 42 }, false);
+  assert.equal(shared.state, 'shared');
+  assert.equal(shared.canStop, true);
+  assert.equal(shared.stopKind, 'active');
+
+  const staleProc = classifyDesktop({ ...info, count: 0 }, null, false, { pids: [501, 502], hasFiles: true });
+  assert.equal(staleProc.state, 'stale');
+  assert.equal(staleProc.canStop, true);
+  assert.equal(staleProc.stopKind, 'stale');
+  assert.match(staleProc.text, /501, 502/);
+
+  const staleFiles = classifyDesktop({ ...info, count: 0 }, null, false, { pids: [], hasFiles: true });
+  assert.equal(staleFiles.state, 'stale');
+  assert.equal(staleFiles.canStop, true);
+  assert.equal(staleFiles.stopKind, 'stale');
+});
+
+test('stopWindowsSharing closes active desktop politely, cleans stubborn residuals, and respects refusal', async () => {
+  const { info } = setup();
+  const calls = [];
+  let residualPids = [701, 702];
+  let stopped = false;
+
+  let clock = 0;
+  const result = await stopWindowsSharing({
+    directory: '/tmp/cm-win',
+    consent: async before => { calls.push(['consent', before.stopKind]); return true; },
+    probe: async () => stopped ?
+      { state: 'off', text: '桌面未运行。', canStop: false, info: { ...info, count: 0 } } :
+      { state: 'shared', text: '桌面已接入共享后台。', canStop: true, stopKind: 'active', info, record: { id: 'aabbccddeeff', pid: 42, workerPid: 701, backendPid: 702 } },
+    inspect: async () => info,
+    close: async target => { calls.push(['close', target.pid]); },
+    inspectResidual: async () => ({ pids: [...residualPids], hasFiles: !stopped }),
+    terminateResidual: async (_dir, pids) => { calls.push(['terminate', pids]); residualPids = []; return { stopped: pids }; },
+    cleanupFiles: dir => { calls.push(['cleanup', dir]); stopped = true; },
+    wait: async ms => { clock += ms; },
+    now: () => clock
+  });
+  assert.equal(result.state, 'off');
+  assert.match(result.message, /已结束 Codex 共享并关闭 Codex 桌面/);
+  assert.deepEqual(calls.map(item => item[0]), ['consent', 'close', 'terminate', 'cleanup']);
+
+  // Refused desktop close must fail with manual-close prompt and must not kill residuals prematurely.
+  let terminated = false;
+  await assert.rejects(stopWindowsSharing({
+    directory: '/tmp/cm-win',
+    consent: async () => true,
+    probe: async () => ({ state: 'shared', text: '桌面已接入共享后台。', canStop: true, stopKind: 'active', info }),
+    inspect: async () => info,
+    close: async () => { throw new Error('Codex 尚未正常退出。请保存工作，通过桌面菜单手动关闭 Codex 后重试。'); },
+    inspectResidual: async () => ({ pids: [701], hasFiles: true }),
+    terminateResidual: async () => { terminated = true; },
+    cleanupFiles: () => {},
+    wait: async () => {}
+  }), /手动关闭 Codex/);
+  assert.equal(terminated, false);
+});
+
+test('stopWindowsSharing cleans stale residuals and sharedDesktopRecord/clearSharedDesktopFiles work safely', async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'cm-win-stale-'));
+  try {
+    mkdirSync(path.join(dir, 'share', 'aabbccddeeff'), { recursive: true });
+    writeFileSync(path.join(dir, 'share', 'aabbccddeeff', 's'), '');
+    writeFileSync(path.join(dir, 'share', 'active.json'), JSON.stringify({
+      id: 'aabbccddeeff', pid: 0, workerPid: 801, backendPid: 802, cli: '/codex.exe', workerExec: '/node.exe'
+    }));
+    assert.equal(sharedDesktopState(dir), null);
+    const rec = sharedDesktopRecord(dir);
+    assert.equal(rec.workerPid, 801);
+    assert.equal(rec.backendPid, 802);
+    assert.deepEqual(listSharedDesktopFolders(dir), ['aabbccddeeff']);
+
+    let pids = [801, 802];
+    const terminated = [];
+    const cleaned = await stopWindowsSharing({
+      directory: dir,
+      consent: async before => { assert.equal(before.stopKind, 'stale'); return true; },
+      probe: async () => pids.length || listSharedDesktopFolders(dir).length ?
+        { state: 'stale', text: '存在残留', canStop: true, stopKind: 'stale', record: sharedDesktopRecord(dir) } :
+        { state: 'off', text: '桌面未运行。', canStop: false },
+      inspectResidual: async () => ({ pids: [...pids], hasFiles: Boolean(sharedDesktopRecord(dir) || listSharedDesktopFolders(dir).length) }),
+      terminateResidual: async (_dir, list) => { terminated.push(...list); pids = []; return { stopped: list }; },
+      cleanupFiles: clearSharedDesktopFiles,
+      wait: async () => {}
+    });
+    assert.equal(cleaned.state, 'off');
+    assert.match(cleaned.message, /已清理残留/);
+    assert.deepEqual(terminated, [801, 802]);
+    assert.equal(existsSync(path.join(dir, 'share', 'active.json')), false);
+    assert.deepEqual(listSharedDesktopFolders(dir), []);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('real Windows backend accepts the private GUI WebSocket and the ClawMate IPC client on the same thread',
