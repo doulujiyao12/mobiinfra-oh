@@ -251,7 +251,7 @@ import {
   PC_NPU_REPO, PC_NPU_FORMAT, PC_NPU_W4A16_FORMAT,
   LEGACY_DEFAULT_MODELSCOPE_MNN_REPOS
 } from '../config/ModelDownloadConfig';
-import { isPcNpuDevice, isPcNpuConfig } from '../utils/PcNpu';
+import { isPcNpuDevice, isPcNpuConfig, pcNpuLoadError } from '../utils/PcNpu';
 import { createLocalModelRecommendation, DownloadedModelItem, LocalModelRecommendation,
   LOCAL_MODEL_RECOMMENDATION_IGNORED_REPO_KEY, normalizeLocalModelRepo,
   shouldRemindLocalModelRecommendation } from '../utils/LocalModelRecommendation';
@@ -7856,8 +7856,10 @@ struct Index {
           return;
         }
         if (!loaded) {
-          this.updateChatMessageContentForSession(chatSessionId, assistantMessageId, '[错误] 本地模型加载失败');
-          this.chatHistory = this.chatHistory.replace('Assistant: 思考中...', 'Assistant: [错误] 本地模型加载失败\n');
+          let errorMessage = this.normalizedLocalNpuExecutionMode() === 'pc_npu' ?
+            '[错误] ' + pcNpuLoadError(this.output) : '[错误] 本地模型加载失败';
+          this.updateChatMessageContentForSession(chatSessionId, assistantMessageId, errorMessage);
+          this.chatHistory = this.chatHistory.replace('Assistant: 思考中...', 'Assistant: ' + errorMessage + '\n');
           return;
         }
         if (pcHistory.length > 0) {
@@ -8672,7 +8674,7 @@ struct Index {
             throw new Error('请选中 PC-NPU，并等待当前推理结束。');
           }
           if (!this.modelLoaded && !await this.ensureLocalModelLoaded()) {
-            throw new Error('PC-NPU 模型未加载，请检查下载状态或复制诊断日志。');
+            throw new Error('step=load ' + pcNpuLoadError(this.output));
           }
           if (this.normalizedLocalNpuExecutionMode() !== 'pc_npu') {
             throw new Error('运行模式已切换，请重新选择 PC-NPU。');

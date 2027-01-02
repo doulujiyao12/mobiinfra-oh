@@ -16,6 +16,13 @@ export function isPcNpuConfig(path: string): boolean {
   }
 }
 
+// The load status can include a second line with the local model directory.
+export function pcNpuLoadError(status: string): string {
+  let detail = status.split('\n')[0].replace(/^自动加载模型失败: /, '').replace(/^error: PC-NPU: /, '')
+    .replace(/path=\S+/g, 'path=<hidden>').replace(/device_id=\S+/g, 'device_id=<hidden>').trim();
+  return 'PC-NPU 模型加载失败。' + detail.substring(0, 300) + '\n可在本地模型设置中复制 PC-NPU 诊断日志。';
+}
+
 function controlSummary(lines: string[]): string {
   for (let i = lines.length - 1; i >= 0; i--) {
     let line = lines[i];

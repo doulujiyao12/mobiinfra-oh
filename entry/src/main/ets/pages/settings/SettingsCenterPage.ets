@@ -489,7 +489,8 @@ export struct SettingsCenterPage {
       let env = '';
       for (const line of logs.split('\n')) {
         if (line.startsWith('OS=') || line.startsWith('[PC-NPU] hiai_version=') ||
-          line.startsWith('[PC-NPU] mode=')) {
+          line.startsWith('[PC-NPU] mode=') || line.startsWith('[PC-NPU] preflight=ok ') ||
+          line.startsWith('[PC-NPU] load_result=ok ')) {
           env += line + '\n';
         }
       }
@@ -498,6 +499,9 @@ export struct SettingsCenterPage {
       this.pcSelfTestStatus = summary[summary.length - 1];
     } catch (e) {
       this.pcSelfTestStatus = '未完成自检。' + String(e);
+      if (e instanceof Error && (e as Error).message.startsWith('step=load ')) {
+        this.pcSelfTestReport = this.pcSelfTestStatus + '\nstatus=FAIL first_failure=load\n';
+      }
     } finally {
       this.pcSelfTesting = false;
       this.pcSelfTestStopping = false;

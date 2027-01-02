@@ -340,7 +340,7 @@ assert.equal(settingsOutput.diagnostics.filter(item => item.category === ts.Diag
 const scrollExported = {};
 const pcNative = {}, pcClipboard = {};
 vm.runInNewContext(settingsOutput.outputText, { exports: scrollExported, FrameCallback: class {},
-  native: pcNative, pcNpuDiagnostics: pc.pcNpuDiagnostics, pasteboard: pcClipboard,
+  Error, native: pcNative, pcNpuDiagnostics: pc.pcNpuDiagnostics, pasteboard: pcClipboard,
   SettingsSectionId: { ModelAgents: 2 }, SettingsScrollTarget: { None: 0, LocalModelDownload: 1 },
   normalizeLocalModelRepo, showToastSafely: () => {},
   Edge: { Top: 'top', Bottom: 'bottom' }, isSettingsSectionSelected: id => id >= 0, normalizeSettingsSectionId: id => id });
@@ -355,7 +355,7 @@ test('PC self-test keeps failure details, excludes private logs and ignores dupl
   const { page } = scrollProbe();
   let runs = 0, copied = '';
   page.onPreparePcNpuSelfTest = async () => {};
-  pcNative.getPcNpuLogs = () => '[PC-NPU] hiai_version=800\nchat: PRIVATE\n[PC-NPU] graph=h0 device_id=98765';
+  pcNative.getPcNpuLogs = () => '[PC-NPU] load_result=ok execution=pending\n[PC-NPU] hiai_version=800\nchat: PRIVATE\n[PC-NPU] graph=h0 device_id=98765';
   pcNative.runPcNpuSelfTest = async () => {
     runs++;
     return 'case=block FAIL\nstatus=FAIL first_failure=block\n';
@@ -371,8 +371,19 @@ test('PC self-test keeps failure details, excludes private logs and ignores dupl
   assert.equal(page.pcSelfTesting, false);
   assert.match(page.pcSelfTestStatus, /status=FAIL first_failure=block/);
   await page.copyPcSelfTestReport();
+  assert.match(copied, /load_result=ok execution=pending/);
   assert.match(copied, /hiai_version=800\ncase=block FAIL/);
   assert.doesNotMatch(copied, /PRIVATE|device_id|98765/);
+});
+test('PC model loading errors retain the graph and failure stage without copying local paths', async () => {
+  const { page } = scrollProbe();
+  page.localNpuExecutionMode = 'pc_npu';
+  const detail = pc.pcNpuLoadError('自动加载模型失败: error: PC-NPU: p0a step=repack_w4a16 path=/private/model.omc device_id=12345 reason=source_mismatch\n路径: /private');
+  page.onPreparePcNpuSelfTest = async () => { throw new Error('step=load ' + detail); };
+  await page.runPcNpuSelfTest();
+  assert.match(page.pcSelfTestStatus, /p0a step=repack_w4a16 .*reason=source_mismatch/);
+  assert.match(page.pcSelfTestReport, /status=FAIL first_failure=load/);
+  assert.doesNotMatch(page.pcSelfTestReport, /private|12345|路径/);
 });
 test('leaving PC self-test during model load or generation cancels only this operation', async () => {
   const { page } = scrollProbe();
