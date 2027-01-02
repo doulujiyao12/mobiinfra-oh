@@ -12,19 +12,21 @@
 
 ## 运行方式与限制
 
-- `libentry.so` 继续链接固定版本的 `libmobi_inference.so`。仅 PC-NPU 加载时才会通过 `dlopen` 打开 `libmobi_pc_npu.so`，校验 `mobi_pc_api_v1`。手机模式不加载 PC 插件。切换后释放模型资源，保留已加载的插件句柄供排队回调使用。共用 ARM64 应用包增加约 10.12 MB 的未压缩动态库，其中约 6.28 MB 用于 W4A16 图结构、指令和重排参数，约 2.05 MB 为逐算子参考数据。
+- `libentry.so` 继续链接固定版本的 `libmobi_inference.so`。仅 PC-NPU 加载时才会通过 `dlopen` 打开 `libmobi_pc_npu.so`，校验 `mobi_pc_api_v1`。手机模式不加载 PC 插件。切换后释放模型资源，保留已加载的插件句柄供排队回调使用。共用 ARM64 应用包增加约 10.27 MB 的未压缩动态库，其中约 6.43 MB 用于 W4A16 图结构、指令和重排参数，约 2.05 MB 为逐算子参考数据。
 - 下载器复用 ModelScope 的递归文件清单、分段续传及校验。选择 PC 后应用兼容 `kirin_x90_paged_w4a8_v1` 和 `kirin_x90_paged_w4a16_v1` 两种格式，跳过手机自定义 OPP 准备和 MNN 配置改写。主聊天入口会拒绝跨格式加载。
 - ViT 和 LLM 使用 X90 OMC。主要线性投影默认使用 W4A16。使用原 W4A8 下载时，每张投影图首次加载会重排分组 INT4 权重和 FP16 缩放与校正参数。每次只临时重建一张 OMC，原文件保持不变。独立 W4A16 包可直接加载。CPU 负责分词、图片预处理、图调度及分页管理等工作。每轮重建提示并按 512 token 分块预填充，保留单行解码和 4 行 MTP 验证图。输入可以跨多页，历史增长仍受内存和时延影响。超过模型原生 262144 位置的效果没有验证。
-- v9 在原下载包上默认使用 `block`，保留分块预填充并逐 token 解码。PC 插件按需加载，成功创建的图在视觉、预填充、生成、重试和后续请求间复用，直到卸载或切换模型。PC 模式忽略旧配置里的 `model_budget_mib=2048` 及旧版 40 张图的常驻上限。重置聊天会清空会话历史，保留图。对照测试可在模型配置中将 `pc_decode` 设为 `mtp`，重新加载后使用相同提示比较。停止请求在两次图执行之间生效。
+- v10 在原下载包上默认使用 `block`，保留分块预填充并逐 token 解码。PC 插件按需加载，成功创建的图在视觉、预填充、生成、重试和后续请求间复用，直到卸载或切换模型。PC 模式忽略旧配置里的 `model_budget_mib=2048` 及旧版 40 张图的常驻上限。重置聊天会清空会话历史，保留图。对照测试可在模型配置中将 `pc_decode` 设为 `mtp`，重新加载后使用相同提示比较。停止请求在两次图执行之间生效。
 - 每条消息支持一张 JPEG 或 PNG，固定输入为 256×608。保留最近一张图片及文字历史，恢复时若图片不存在仍可使用文字。Agent 前缀会和当前步骤拼接执行，当前版本没有跨步骤 KV 复用。
 
 ## PC-NPU 一键自检
 
-v9 在「一键自检」中增加前三层的逐算子检查。普通聊天仍使用 v8 的计算图与原有精度保护。原下载包显示 `weights=repack_w4a8` 时无需重新下载。首次自检会额外加载一张单行诊断图，并保留到卸载。独立 W4A16 包需要与构建插件时的版本匹配。
+v10 在 16 行预填充、单行解码和 4 行验证图中用 FP32 累加 Gated DeltaNet 的状态读出，保留原有精度保护。原下载包显示 `weights=repack_w4a8` 时无需重新下载。首次自检会额外加载一张单行诊断图，并保留到卸载。独立 W4A16 包需要与构建插件时的版本匹配。
+
+先看 `case=operator_trace` 是否显示 `pair=aligned`。在 `trace_ab pos=0 layer=0` 中，`legacy_l2` 和 `readout_l2` 分别是旧读法和新读法相对同一组真机输入复算值的误差。旧读法只用于自检，不影响生成和通过条件。最后核对 `case=block` 的 `same_prefix=8` 和整体 `status`。单个算子误差变小不能证明整条链路已对齐。
 
 在「复制自检报告」中查看 `case=operator_trace` 和 `trace_first_ref`、`trace_first_local`。`pair=aligned` 表示诊断图与原图的共同输出在容差内。`pair=changed` 表示两图有差异，此时应保留 `trace_prod` 和 `trace_pair`，不能直接把诊断图的偏差归因于生产图。`pos` 和 `layer` 从 0 开始。诊断只记录误差指标，不包含原始张量。报告过长时，可提供从 `measurements=operator_trace` 到 `case=operator_trace` 的完整片段以及最末的 `status` 行。
 
-v8 保留 v7 的多行 INT4 权重读取和文本、视觉归一化修复，调整了 Q 分支的归一化和切片顺序，更新 19 张设备图。日志为 `weights=repack_w4a8` 时保留原下载包，使用同签名新版应用覆盖安装即可。若为 `weights=direct`，旧的独立 W4A16 包仍使用包内旧内核，需换用 v8 重新导出的独立包。
+若为 `weights=direct`，旧的独立 W4A16 包仍使用包内旧内核，需换用与 v10 插件匹配的独立包。
 
 在「我的 → 模型与智能体 → 本地模型 → 推理方式」选择 PC-NPU，使用已下载的推荐模型。点击「一键自检」，留在本页，直到显示 `status=PASS`、`FAIL` 或 `CANCELLED`。点击「复制自检报告」。如出现 `first_failure=load`，请在重试或退出前同时使用「复制 PC-NPU 诊断日志」。同签名覆盖安装可复用原下载包。
 
@@ -40,7 +42,7 @@ v8 保留 v7 的多行 INT4 权重读取和文本、视觉归一化修复，调�
 
 同签名覆盖安装新版 App 后可继续使用原下载目录。尝试自动加载一次，再到「我的 → 模型与智能体 → 本地模型 → 推理方式 → PC-NPU」点击「复制 PC-NPU 诊断日志」。失败后请在退出应用或重新加载之前复制。无需提前开启 Debug。最近一次加载的日志仅保存在当前进程内，保留前 40 行和最近 280 行，隐藏文件路径、设备 ID，不记录对话内容。清空运行日志也会清除此记录。
 
-- 首行记录系统、API 和设备类型。找到 `runtime=x90-resident-v9`、`unix_ms` 和 `hiai_version`。缺少可选 HiAI 接口时会标注不可用。
+- 首行记录系统、API 和设备类型。找到 `runtime=x90-resident-v10`、`unix_ms` 和 `hiai_version`。缺少可选 HiAI 接口时会标注不可用。
 - `load_result=ok execution=pending` 表示加载和执行器探测通过。`load_result=failed` 时保留前后的 `step` 和错误码。若尚未进入插件，保留界面上的提示。
 - `OH_NNExecutor_RunSync` 失败时，记录 `graph`、`unix_ms` 和 `call_ms`。普通对话在首个 token 前遇到目标图 `OH_NN_FAILED(1)` 会尝试更小的分块，已出字后不会重试。自检按指定宽度记录原始失败，随后额外运行 `isolated_p0b`、`isolated_mp`、`isolated_ma`，只检查执行及输出是否为有限值。`incomplete_prefix` 表示未完成前缀检查。
 - `source=file` 使用原图，`source=buffer` 通过映射传入原始字节。`options=npu_only` 表示已设置设备顺序并关闭硬件回退。`compatibility` 为设备接口返回的原值。`step`、`ret` 和 `resident` 分别表示失败阶段、可用的返回码和此前已驻留的图数。
@@ -69,6 +71,7 @@ export OUT="$(mktemp -d)"
 export X90_W4A16_PATH=/path/to/w4a16.bin
 export X90_PREFIX_PATH=/path/to/quality.bin
 export X90_CONTROLS=/path/to/controls/device
+export X90_TRACE_DIR=/path/to/v10/trace/bundle
 bash "$ENGINE/project/harmony/pc_npu/build.sh"
 cp "$OUT/libmobi_pc_npu.so" entry/libs/arm64-v8a/
 cp "$OUT/mobi_pc_npu.h" "$OUT/SHA256SUMS" entry/src/main/cpp/pc_npu/
