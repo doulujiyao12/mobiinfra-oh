@@ -182,10 +182,15 @@ test('legacy imported folders and completed downloads remain usable; empty confi
 test('PC-NPU diagnostics isolate the latest model session and omit prompts and local paths', () => {
   const summary = pc.pcNpuDiagnostics([
     '[PC-NPU] load runtime=old', '[PC-NPU] probe=old ok', 'irrelevant app message',
-    '[PC-NPU] load runtime=x90-resident-v2', 'chat: private', '[PC-NPU] graph_failed=p0a path=/private/p0a/model.omc',
+    '[PC-NPU] load runtime=x90-resident-v3', 'chat: private', '[PC-NPU] graph_failed=p0a path=/private/p0a/model.omc',
+    '[PC-NPU] graph=p0a source=compact device_id=987654 resident=0',
+    ...Array(350).fill('[PC-NPU] graph=att1 level=run_ok'),
     '[PC-NPU] retry failed=p0a next_prefill_rows=4', '[PC-NPU] done rows=4 graph_loads=0 cache_hits=8'
   ].join('\n'));
   assert.match(summary, /next_prefill_rows=4/);
+  assert.match(summary, /runtime=x90-resident-v3/);
+  assert.match(summary, /source=compact device_id=<hidden> resident=0/);
+  assert.equal(summary.split('\n').length, 321);
   assert.match(summary, /cache_hits=8/);
   assert.doesNotMatch(summary, /private|old|irrelevant/);
   assert.equal(pc.pcNpuDiagnostics('no pc data'), '');

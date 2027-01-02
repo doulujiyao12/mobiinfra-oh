@@ -12,7 +12,7 @@
 
 ## 运行方式与限制
 
-- `libentry.so` 继续链接固定版本的 `libmobi_inference.so`。仅 PC-NPU 加载时才会通过 `dlopen` 打开 `libmobi_pc_npu.so`，校验 `mobi_pc_api_v1`。手机模式不加载 PC 插件。切换后释放模型资源，保留已加载的插件句柄供排队回调使用。共用 ARM64 应用包增加约 1.27 MB 的未压缩动态库。
+- `libentry.so` 继续链接固定版本的 `libmobi_inference.so`。仅 PC-NPU 加载时才会通过 `dlopen` 打开 `libmobi_pc_npu.so`，校验 `mobi_pc_api_v1`。手机模式不加载 PC 插件。切换后释放模型资源，保留已加载的插件句柄供排队回调使用。共用 ARM64 应用包增加约 7.2 MB 的未压缩动态库，其中约 5.9 MB 用于备用图。
 - 下载器复用 ModelScope 的递归文件清单、分段续传及校验。选择 PC 后应用读取 `kirin_x90_paged_w4a8_v1` 格式，跳过手机自定义 OPP 准备和 MNN 配置改写。主聊天入口会拒绝跨格式加载。
 - ViT 和 LLM 使用 X90 OMC。主要线性投影采用 W4A8。CPU 负责分词、图片预处理、图调度及分页管理等工作。每轮重建提示并按 512 token 分块预填充，保留单行解码和 4 行 MTP 验证图。输入可以跨多页，历史增长仍受内存和时延影响。超过模型原生 262144 位置的效果没有验证。
 - 默认 `decode=mtp`。PC 插件按需加载，成功创建的图在视觉、预填充、生成、重试和后续请求间复用，直到卸载或切换模型。PC 模式忽略旧配置里的 `model_budget_mib=2048` 及旧版 40 张图的常驻上限。重置聊天会清空会话历史，保留图。对照测试可在模型配置中将 `decode` 设为 `block`，重新加载后使用相同提示比较。停止请求在两次图执行之间生效。
@@ -22,15 +22,17 @@
 
 更新 App 后可以继续使用原来的模型。建议通过同签名覆盖安装保留下载目录。打开「我的 → 开启 Debug」，用 PC-NPU 连续发送两次相同的短问题。进入「我的 → 模型与智能体 → 本地模型 → PC-NPU」点击「复制 PC-NPU 诊断日志」。也可在「Runtime Logs → Native」查找 `[PC-NPU]`。App 不会自动发送日志。
 
-- 首行的 `runtime=x90-resident-v2` 用于识别运行库。`source=file` 为文件加载，`source=buffer` 为同一张 OMC 的只读映射。Build 成功而执行器返回空指针时，插件尝试另一种加载接口一次，保留其他已成功加载的图。
+- 首行应包含 `runtime=x90-resident-v3` 和 `compact=enabled`。默认 MTP 路径会先在 `resident=0` 时尝试 `p0a`，随后才加载词嵌入。成功的探测会复用同一执行器。`level=graph_ready` 表示已就绪，`level=run_ok` 表示该图首次同步执行和输出拷贝成功。完整请求以 `done rows=...` 为准。
+- `source=file` 使用原 OMC。若执行器创建失败，`source=buffer` 会映射同一文件，在系统提供对应接口时显式指定 NPU 并关闭硬件回退。`options=npu_only` 表示两项设置均成功。若构造仍失败，插件会在可用时记录 [HiAI 兼容性检查](https://developer.huawei.com/consumer/en/doc/harmonyos-references/cannkit-hiai-helper-8h/) 结果。0 表示兼容，1 表示不兼容。兼容性检查通过也可能在创建执行器时失败。
+- `source=compact` 表示插件正在尝试用另一种链接配置编译的 OMC。48 张备用图的 W4A8 指令和权重与原图一致。插件在私有内存映射中组合备用图和已下载的权重，核对原文件和还原结果的 CRC32，不写回原文件。若出现 `compact_skipped reason=source_mismatch`，请核对模型版本或下载完整性。备用图创建成功后会优先使用该方式加载后续有匹配记录的图。
 - 如果预填充图仍无法创建执行器，插件会在输出首个 token 前，用新的 KV 和递归状态从头重试。每个预填充块仍至多 512 token。`prefill_rows=16` 是原始路径，`4` 复用验证图并保留 MTP，`1` 复用逐行图并切到普通解码。后两种可能更慢，结果也可能受舍入差异影响。成功后记住本次加载可用的行数。已开始流式输出或主动取消的请求不会重放。
-- 如果三种行数均失败，诊断会列出失败顺序，并检查较小的 W4A8 图 `p0b` 和注意力图 `att1` 能否单独创建执行器。它们只用于对照，不执行推理，其他已加载图保持驻留。
+- 若三种行数均失败，请保留从 `load runtime=` 到失败摘要的日志。对照图依次为单投影 `h0`、多投影 `mp` 和 `p0b`、注意力 `att1`、词嵌入 `e0`。这些探测只创建执行器。若 `h0` 成功而两个多投影图都失败，优先检查多内核图的加载。若全部投影图失败而后两项成功，需进一步检查系统 HiAI 版本和 W4A8 内核支持。仅凭这些信号无法确定驱动内部原因。
 - `graph_loads` 和 `cache_hits` 统计本次成功尝试中图的首次加载和复用次数。`resident_file_bytes` 为当时已驻留 OMC 文件大小之和，实际的设备内存还包含运行时工作区、张量等。系统允许读取时，失败记录包含进程 `VmRSS_kib` 和整机 `MemAvailable_kib`。这些数值不能确定 NPU 的剩余内存。系统明确返回内存错误时会打印 `OH_NN_MEMORY_ERROR`，单独的 `result=nullptr` 只表示创建失败。
 
 ## 真机排查
 
 - `PC-NPU runtime unavailable` 时检查 ARM64 HAP 内的 `libs/arm64-v8a/libmobi_pc_npu.so` 和系统的 `libneural_network_core.so`。
-- `HIAI_F NPU device not found` 表示未找到所需的 NNRT 设备。`OH_NNCompilation_Build` 错误请记录图名、返回码、系统版本及可用内存。App 加载时检查文件和端口并尝试加载 e0，其余图首次执行时按需加载。加载失败会返回错误。
+- `HIAI_F NPU device not found` 表示未找到所需的 NNRT 设备。`OH_NNCompilation_Build` 错误请记录图名、返回码、系统版本及可用内存。App 加载时先检查文件、端口和首个投影图，再检查 e0，其余图首次执行时按需加载。加载失败会返回错误。
 - 模型不完整时可继续下载。PC 模型使用专用的 `config.json`、`tokenizer.mtok` 和每个图目录下的 `model.omc`、`ports.txt`。命令行校验包与 App 下载包用途不同。逐图对齐和诊断步骤见推理仓库的 `transformers/llm/export/kirin_llm_offline/QWEN35_PAGED.md`。
 
 ## 更新原生插件
@@ -41,6 +43,8 @@
 export ENGINE=../mobiinfer
 export OH=/path/to/openharmony/native
 export OUT="$(mktemp -d)"
+# 使用与当前模型匹配的备用图数据，生成步骤见引擎的 project/harmony/pc_npu/README.md
+export X90_COMPACT_PATH=/path/to/compact.bin
 bash "$ENGINE/project/harmony/pc_npu/build.sh"
 cp "$OUT/libmobi_pc_npu.so" entry/libs/arm64-v8a/
 cp "$OUT/mobi_pc_npu.h" "$OUT/SHA256SUMS" entry/src/main/cpp/pc_npu/
