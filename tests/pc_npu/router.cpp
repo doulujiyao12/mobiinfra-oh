@@ -58,6 +58,9 @@ int main(int argc, char**) {
     }
     assert(!dlopen("libmobi_pc_npu.so", RTLD_NOW | RTLD_NOLOAD));
     assert(!PcNpu::logReader().load());
+    r.operation = MOBI_PC_SELF_TEST;
+    assert(!PcNpu::execute(nullptr, r) && reply.find("PC-NPU model required") != std::string::npos);
+    r.operation = MOBI_LOAD;
     r.backend = "pc_npu";
     if (argc > 1) {
         assert(!PcNpu::execute(nullptr, r) && reply.find("unavailable") != std::string::npos);
@@ -73,6 +76,10 @@ int main(int argc, char**) {
     assert(PcNpu::execute(nullptr, r) && reply == "pc" && releases == 2);
     const auto* pc = PcNpu::active().load();
     assert(pc && pc->version == 1);
+    r.operation = MOBI_PC_SELF_TEST;
+    r.request_id = pc->reserve(r.operation);
+    assert(r.request_id && !pc->reserve(MOBI_CHAT) && pc->busy());
+    assert(PcNpu::execute(pc, r) && reply == "pc" && !pc->busy());
     r.operation = MOBI_CHAT;
     r.request_id = pc->reserve(r.operation);
     assert(r.request_id && PcNpu::cancel(MOBI_CHAT) && pc->busy());

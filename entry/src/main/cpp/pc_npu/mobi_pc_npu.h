@@ -1,6 +1,9 @@
 #pragma once
 #include "mobi_inference.h"
 
+// Reserved on the PC plugin only. Never forward to the phone SDK.
+constexpr uint32_t MOBI_PC_SELF_TEST = 0x58393001;
+
 // A versioned table keeps the existing phone SDK ABI and symbols untouched.
 struct MobiPcApi {
     uint32_t version;

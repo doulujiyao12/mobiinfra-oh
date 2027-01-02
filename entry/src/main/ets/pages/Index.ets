@@ -8667,6 +8667,17 @@ struct Index {
         selectedModelId: this.selectedModelId,
         localModelRecommendation: this.localModelRecommendation,
         onUseRecommendedLocalModel: async (): Promise<void> => { await this.useRecommendedLocalModel(); },
+        onPreparePcNpuSelfTest: async (): Promise<void> => {
+          if (this.normalizedLocalNpuExecutionMode() !== 'pc_npu' || this.nativeLocalChatRequestRunning()) {
+            throw new Error('请选中 PC-NPU，并等待当前推理结束。');
+          }
+          if (!this.modelLoaded && !await this.ensureLocalModelLoaded()) {
+            throw new Error('PC-NPU 模型未加载，请检查下载状态或复制诊断日志。');
+          }
+          if (this.normalizedLocalNpuExecutionMode() !== 'pc_npu') {
+            throw new Error('运行模式已切换，请重新选择 PC-NPU。');
+          }
+        },
         onDownloadModelScopeModel: async () => { await this.downloadModelScopeModel(); },
         onPauseModelScopeDownload: () => { this.pauseModelScopeDownload(); },
         onUpdateConfigThreadNum: () => { this.updateConfigThreadNum(); },

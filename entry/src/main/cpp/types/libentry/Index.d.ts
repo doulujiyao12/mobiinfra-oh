@@ -40,6 +40,8 @@ export interface LibEntryNative extends AgentLoopNativeApi {
   setDebugLogging: (enabled: boolean) => string;
   getLogs: () => string;
   getPcNpuLogs: () => string;
+  runPcNpuSelfTest: () => Promise<string>;
+  cancelPcNpuSelfTest: () => boolean;
   clearLogs: () => string;
 }
 
@@ -126,4 +128,6 @@ export const initLogFile: (path: string) => string;
 export const setDebugLogging: (enabled: boolean) => string;
 export const getLogs: () => string;
 export const getPcNpuLogs: () => string;
+export const runPcNpuSelfTest: () => Promise<string>;
+export const cancelPcNpuSelfTest: () => boolean;
 export const clearLogs: () => string;

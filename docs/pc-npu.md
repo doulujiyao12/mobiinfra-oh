@@ -12,22 +12,33 @@
 
 ## 运行方式与限制
 
-- `libentry.so` 继续链接固定版本的 `libmobi_inference.so`。仅 PC-NPU 加载时才会通过 `dlopen` 打开 `libmobi_pc_npu.so`，校验 `mobi_pc_api_v1`。手机模式不加载 PC 插件。切换后释放模型资源，保留已加载的插件句柄供排队回调使用。共用 ARM64 应用包增加约 7.45 MB 的未压缩动态库，其中约 5.97 MB 用于 W4A16 图结构、指令和重排参数。
+- `libentry.so` 继续链接固定版本的 `libmobi_inference.so`。仅 PC-NPU 加载时才会通过 `dlopen` 打开 `libmobi_pc_npu.so`，校验 `mobi_pc_api_v1`。手机模式不加载 PC 插件。切换后释放模型资源，保留已加载的插件句柄供排队回调使用。共用 ARM64 应用包增加约 7.74 MB 的未压缩动态库，其中约 5.97 MB 用于 W4A16 图结构、指令和重排参数。
 - 下载器复用 ModelScope 的递归文件清单、分段续传及校验。选择 PC 后应用兼容 `kirin_x90_paged_w4a8_v1` 和 `kirin_x90_paged_w4a16_v1` 两种格式，跳过手机自定义 OPP 准备和 MNN 配置改写。主聊天入口会拒绝跨格式加载。
 - ViT 和 LLM 使用 X90 OMC。主要线性投影默认使用 W4A16。使用原 W4A8 下载时，每张投影图首次加载会重排分组 INT4 权重和 FP16 缩放与校正参数。每次只临时重建一张 OMC，原文件保持不变。独立 W4A16 包可直接加载。CPU 负责分词、图片预处理、图调度及分页管理等工作。每轮重建提示并按 512 token 分块预填充，保留单行解码和 4 行 MTP 验证图。输入可以跨多页，历史增长仍受内存和时延影响。超过模型原生 262144 位置的效果没有验证。
-- 默认 `decode=mtp`。PC 插件按需加载，成功创建的图在视觉、预填充、生成、重试和后续请求间复用，直到卸载或切换模型。PC 模式忽略旧配置里的 `model_budget_mib=2048` 及旧版 40 张图的常驻上限。重置聊天会清空会话历史，保留图。对照测试可在模型配置中将 `decode` 设为 `block`，重新加载后使用相同提示比较。停止请求在两次图执行之间生效。
+- v6 在原下载包上默认使用 `block`，保留分块预填充并逐 token 解码。PC 插件按需加载，成功创建的图在视觉、预填充、生成、重试和后续请求间复用，直到卸载或切换模型。PC 模式忽略旧配置里的 `model_budget_mib=2048` 及旧版 40 张图的常驻上限。重置聊天会清空会话历史，保留图。对照测试可在模型配置中将 `pc_decode` 设为 `mtp`，重新加载后使用相同提示比较。停止请求在两次图执行之间生效。
 - 每条消息支持一张 JPEG 或 PNG，固定输入为 256×608。保留最近一张图片及文字历史，恢复时若图片不存在仍可使用文字。Agent 前缀会和当前步骤拼接执行，当前版本没有跨步骤 KV 复用。
+
+## PC-NPU 一键自检
+
+在「我的 → 模型与智能体 → 本地模型 → 推理方式」选择 PC-NPU，使用已下载的推荐模型。点击「一键自检」，留在本页，直到显示 `status=PASS`、`FAIL` 或 `CANCELLED`。点击「复制自检报告」。如在模型加载阶段就失败，改用「复制 PC-NPU 诊断日志」。同签名覆盖安装可复用原下载包。
+
+自检使用固定的「你是谁？」和合成图像，不读取聊天记录或相册，报告中只列出固定样例的 token ID。测试期间独占本地推理，可点击「停止自检」。离开设置页会请求停止。自检使用独立会话状态，已加载的图会继续常驻，完整报告仅供本页复制。
+
+- `block` 使用 16 行预填充、1 行解码。`serial` 从第一个输入开始逐行计算。`mtp` 使用 4 行验证，`verify_prefill` 单独以 4 行预填充检查首 token。`same_prefix` 为与主机参考一致的起始 token 数，`first_mismatch` 标出首个数值检查失败的图。
+- `embedding_l2`、`qkv_l2`、`prefix_l2`、`last_l2` 分别检查词向量、首层投影、固定前缀和最后一个输入位置。`isolated_h`、`isolated_f` 用同一份参考向量检查输出头。`att1` 至 `att512` 检查不同查询宽度的注意力。`vision` 检查合成输入的抽样误差。
+- 对比 `block_repeat`、`mtp_repeat` 的 `loads`、`first_ms`、`decode_tokens_s` 和 `accepted`。`loads=0` 表示本轮无新增图。首轮包含按需加载，重复轮更适合比较。短样例速度无法代表长对话。
+- 正常对话若在输出前检测到预填充投影严重偏离，插件会清空本次计算状态并尝试单行预填充。若依然失败，会返回图名和误差。普通诊断日志中的 `phase=generating`、`complete` 和 `cancelled` 会区分生成和停止。
 
 ## X90 执行器创建失败
 
 同签名覆盖安装新版 App 后可继续使用原下载目录。尝试自动加载一次，再到「我的 → 模型与智能体 → 本地模型 → 推理方式 → PC-NPU」点击「复制 PC-NPU 诊断日志」。失败后请在退出应用或重新加载之前复制。无需提前开启 Debug。最近一次加载的日志仅保存在当前进程内，保留前 40 行和最近 280 行，隐藏文件路径、设备 ID，不记录对话内容。清空运行日志也会清除此记录。
 
-- 首行记录系统、API 和设备类型。找到 `runtime=x90-resident-v5`、`unix_ms` 和 `hiai_version`。缺少可选 HiAI 接口时会标注不可用。
+- 首行记录系统、API 和设备类型。找到 `runtime=x90-resident-v6`、`unix_ms` 和 `hiai_version`。缺少可选 HiAI 接口时会标注不可用。
 - `source=file` 使用原图，`source=buffer` 通过映射传入原始字节。`options=npu_only` 表示已设置设备顺序并关闭硬件回退。`compatibility` 为设备接口返回的原值。`step`、`ret` 和 `resident` 分别表示失败阶段、可用的返回码和此前已驻留的图数。
 - 原下载包应显示 `activation=w4a16 weights=repack_w4a8`。投影图应显示 `level=verified_omc`、两项 CRC 通过、`repack_ms` 耗时及 `source=w4a16`。嵌入和注意力直接复用原图。独立 W4A16 包显示 `weights=direct`。
 - 如果出现 `step=repack_w4a16`，先检查图名和 `reason`。`source_map_or_size` 或 `source_mismatch` 表示需核对原包版本和文件完整性。`invalid_metadata`、`invalid_weight_span` 或 `output_mismatch` 需要核对插件和构建产物。`allocation_failed` 表示申请临时缓冲区失败。
 - `level=graph_ready` 表示执行器和张量准备成功。`level=run_ok` 表示首次执行及输出拷贝完成。`done rows=` 表示请求结束。第二次发送相同短问题时检查 `graph_loads` 和 `cache_hits`。图在模型切换或卸载前常驻。
-- 默认 MTP 会在 embedding 之前先尝试 `p0a`，创建执行器失败后再尝试 `v0a` 和 `d0a`。4 行使用验证图，1 行使用单步解码。全部失败后才运行 W4A16 合成小图，原模型的 `h0`、`mp`、`p0b`、`att1`、`e0` 仅做加载探测。
+- 默认会在 embedding 之前先尝试 `p0a`，创建执行器失败后再尝试 `v0a` 和 `d0a`。4 行使用验证图，1 行使用单步解码。全部失败后才运行 W4A16 合成小图，原模型的 `h0`、`mp`、`p0b`、`att1`、`e0` 仅做加载探测。
 
 复制内容中的 `diagnosis=` 汇总各图结果。`construct_null` 表示创建执行器时返回空指针，`run_failed` 表示后续运行失败，`mismatch` 表示与参考值的最大逐行相对 L2 超过 1e-4。若小图通过但实际模型失败，仍需核对大图和系统资源。若 NNRT 只返回空指针，用 DevEco Studio 查看同一时段 `MobiPcNpu`、HiAI 和 NNRT 的系统 HiLog。App 无法读取驱动没有公开的内部错误。
 
@@ -47,6 +58,7 @@ export OH=/path/to/openharmony/native
 export OUT="$(mktemp -d)"
 # 升级数据的生成步骤见引擎的 project/harmony/pc_npu/README.md
 export X90_W4A16_PATH=/path/to/w4a16.bin
+export X90_PREFIX_PATH=/path/to/quality.bin
 export X90_CONTROLS=/path/to/controls/device
 bash "$ENGINE/project/harmony/pc_npu/build.sh"
 cp "$OUT/libmobi_pc_npu.so" entry/libs/arm64-v8a/

@@ -330,6 +330,7 @@ const settingsTree = ts.createSourceFile('SettingsCenterPage.ts', settingsSource
 const settingsClass = settingsTree.statements.find(item => ts.isClassDeclaration(item) && item.name?.text === 'SettingsCenterPage');
 const frameClass = settingsTree.statements.find(item => ts.isClassDeclaration(item) && item.name?.text === 'SettingsScrollFrame');
 const scrollMethods = ['resetDetailScroll', 'scheduleDetailScroll', 'onScrollTargetChanged', 'onSelectedSectionChanged', 'openSection', 'aboutToDisappear',
+  'runPcNpuSelfTest', 'stopPcNpuSelfTest', 'copyPcSelfTestReport',
   'localModelDownloadBusy', 'recommendedModelIsSelected', 'recommendedModelButtonLabel', 'customModelDownloadPaused', 'downloadCustomLocalModel'];
 const settingsOutput = ts.transpileModule(frameClass.getText(settingsTree) + '\nexport class SettingsProbe {\n' + scrollMethods.map(name => {
   const method = settingsClass.members.find(item => ts.isMethodDeclaration(item) && item.name.getText(settingsTree) === name);
@@ -337,7 +338,9 @@ const settingsOutput = ts.transpileModule(frameClass.getText(settingsTree) + '\n
 }).join('\n') + '\n}', { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS }, reportDiagnostics: true });
 assert.equal(settingsOutput.diagnostics.filter(item => item.category === ts.DiagnosticCategory.Error).length, 0);
 const scrollExported = {};
+const pcNative = {}, pcClipboard = {};
 vm.runInNewContext(settingsOutput.outputText, { exports: scrollExported, FrameCallback: class {},
+  native: pcNative, pcNpuDiagnostics: pc.pcNpuDiagnostics, pasteboard: pcClipboard,
   SettingsSectionId: { ModelAgents: 2 }, SettingsScrollTarget: { None: 0, LocalModelDownload: 1 },
   normalizeLocalModelRepo, showToastSafely: () => {},
   Edge: { Top: 'top', Bottom: 'bottom' }, isSettingsSectionSelected: id => id >= 0, normalizeSettingsSectionId: id => id });
@@ -348,6 +351,51 @@ function scrollProbe(section = 2, target = 0) {
     getUIContext: () => ({ postFrameCallback: frame => frames.push(frame) }) });
   return { page, frames, edges, flush() { while (frames.length) { const frame = frames.shift(); frame.onFrame(0); frame.onIdle(0); } } };
 }
+test('PC self-test keeps failure details, excludes private logs and ignores duplicate and phone requests', async () => {
+  const { page } = scrollProbe();
+  let runs = 0, copied = '';
+  page.onPreparePcNpuSelfTest = async () => {};
+  pcNative.getPcNpuLogs = () => '[PC-NPU] hiai_version=800\nchat: PRIVATE\n[PC-NPU] graph=h0 device_id=98765';
+  pcNative.runPcNpuSelfTest = async () => {
+    runs++;
+    return 'case=block FAIL\nstatus=FAIL first_failure=block\n';
+  };
+  pcClipboard.getSystemPasteboard = () => ({ setData: async text => { copied = text; } });
+  pcClipboard.createData = (_, text) => text;
+  page.localNpuExecutionMode = 'cpu';
+  await page.runPcNpuSelfTest();
+  assert.equal(runs, 0);
+  page.localNpuExecutionMode = 'pc_npu';
+  await Promise.all([page.runPcNpuSelfTest(), page.runPcNpuSelfTest()]);
+  assert.equal(runs, 1);
+  assert.equal(page.pcSelfTesting, false);
+  assert.match(page.pcSelfTestStatus, /status=FAIL first_failure=block/);
+  await page.copyPcSelfTestReport();
+  assert.match(copied, /hiai_version=800\ncase=block FAIL/);
+  assert.doesNotMatch(copied, /PRIVATE|device_id|98765/);
+});
+test('leaving PC self-test during model load or generation cancels only this operation', async () => {
+  const { page } = scrollProbe();
+  page.localNpuExecutionMode = 'pc_npu';
+  page.onPreparePcNpuSelfTest = async () => {};
+  let stops = 0, runs = 0, finish;
+  pcNative.cancelPcNpuSelfTest = () => { stops++; if (finish) finish('status=CANCELLED\n'); };
+  pcNative.runPcNpuSelfTest = () => new Promise(resolve => { runs++; finish = resolve; });
+  pcNative.getPcNpuLogs = () => '';
+  const loading = page.runPcNpuSelfTest();
+  page.aboutToDisappear();
+  await loading;
+  assert.equal(runs, 0);
+  const running = page.runPcNpuSelfTest();
+  await new Promise(resolve => setImmediate(resolve));
+  page.aboutToDisappear();
+  page.stopPcNpuSelfTest();
+  await running;
+  assert.equal(stops, 2);
+  assert.equal(runs, 1);
+  assert.equal(page.pcSelfTestStatus, 'status=CANCELLED');
+  assert.equal(page.pcSelfTesting, false);
+});
 test('model download navigation scrolls after layout exactly once and supports repeated prompts', () => {
   const view = scrollProbe(2, 1);
   view.page.scheduleDetailScroll(); view.page.onSelectedSectionChanged();

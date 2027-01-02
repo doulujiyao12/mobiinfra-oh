@@ -399,7 +399,13 @@ static void AsyncComplete(napi_env env, napi_status status, void* data) {
 static napi_value queue(napi_env env, AsyncData *work, uint32_t operation, const char *name) {
     work->operation = operation;
     work->pc = PcNpu::active().load();
-    if (operation == MOBI_CHAT || operation == MOBI_COMPLETE_TEXT || (work->pc && operation == MOBI_AGENT_STEP)) {
+    if (operation == MOBI_PC_SELF_TEST && !work->pc) {
+        delete work;
+        napi_throw_error(env, nullptr, "请先加载 PC-NPU 模型");
+        return nullptr;
+    }
+    if (operation == MOBI_CHAT || operation == MOBI_COMPLETE_TEXT || operation == MOBI_PC_SELF_TEST ||
+        (work->pc && operation == MOBI_AGENT_STEP)) {
         work->requestId = work->pc ? work->pc->reserve(operation) : mobi_reserve_v1(operation);
         if (!work->requestId) {
             if (work->tsfn) napi_release_threadsafe_function(work->tsfn, napi_tsfn_abort);
@@ -427,6 +433,17 @@ static napi_value queue(napi_env env, AsyncData *work, uint32_t operation, const
     delete work;
     return promise;
 }
+static napi_value RunPcNpuSelfTest(napi_env env, napi_callback_info) {
+    return queue(env, new AsyncData(), MOBI_PC_SELF_TEST, "RunPcNpuSelfTest");
+}
+
+static napi_value CancelPcNpuSelfTest(napi_env env, napi_callback_info) {
+    const auto* pc = PcNpu::active().load();
+    napi_value result;
+    napi_get_boolean(env, pc && pc->cancel(MOBI_PC_SELF_TEST), &result);
+    return result;
+}
+
 static napi_value LoadModelAsync(napi_env env, napi_callback_info info) {
     size_t argc = 2;
     napi_value args[2] = {nullptr, nullptr};
@@ -896,6 +913,8 @@ static napi_value Init(napi_env env, napi_value exports) {
         {"setDebugLogging", nullptr, SetDebugLogging, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"getLogs",      nullptr, GetLogs,            nullptr, nullptr, nullptr, napi_default, nullptr},
         {"getPcNpuLogs", nullptr, GetPcNpuLogs,       nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"runPcNpuSelfTest", nullptr, RunPcNpuSelfTest, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"cancelPcNpuSelfTest", nullptr, CancelPcNpuSelfTest, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"clearLogs",    nullptr, ClearLogs,          nullptr, nullptr, nullptr, napi_default, nullptr},
     };
     napi_define_properties(env, exports, sizeof(desc) / sizeof(desc[0]), desc);

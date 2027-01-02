@@ -64,6 +64,8 @@ inline int execute(const MobiPcApi* queued, const MobiRequestV1& request) {
         if (ok) active().store(pc);
         return ok;
     }
+    if (request.operation == MOBI_PC_SELF_TEST && !queued)
+        return report(request, "error: PC-NPU model required for self-test");
     if (request.operation == MOBI_OP_TEST || request.operation == MOBI_OMC_TEST ||
         request.operation == MOBI_CPU_BENCH) return mobi_execute_v1(&request);
     if (queued != active().load()) {

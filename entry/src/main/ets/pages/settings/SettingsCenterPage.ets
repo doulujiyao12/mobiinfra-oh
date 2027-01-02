@@ -171,6 +171,10 @@ export struct SettingsCenterPage {
   @StorageLink('modelScopeMnnRepo') modelScopeMnnRepo: string = DEFAULT_MODELSCOPE_MNN_REPO;
   @StorageLink('customModelScopeMnnRepo') private customModelScopeMnnRepo: string = '';
   @State private modelCacheExpanded: boolean = false;
+  @State private pcSelfTesting: boolean = false;
+  @State private pcSelfTestStopping: boolean = false;
+  @State private pcSelfTestStatus: string = '';
+  @State private pcSelfTestReport: string = '';
   @StorageLink('hdcServerIp') hdcServerIp: string = DEFAULT_ENDPOINT_CONFIG.hdcServerUrl;
   @StorageLink('manualHdcServerIp') manualHdcServerIp: string = '';
   @StorageLink('wirelessIp') wirelessIp: string = DEFAULT_ENDPOINT_CONFIG.wirelessHdcTarget;
@@ -235,6 +239,7 @@ export struct SettingsCenterPage {
   @State private voiceTtsStylePromptEditorRevision: number = 0;
   onDownloadModelScopeModel: () => Promise<void> = async () => {};
   onUseRecommendedLocalModel: () => Promise<void> = async () => {};
+  onPreparePcNpuSelfTest: () => Promise<void> = async () => {};
   onPauseModelScopeDownload: () => void = () => {};
   onUpdateConfigThreadNum: () => void = () => {};
   onShowConfigJson: () => void = () => {};
@@ -397,7 +402,10 @@ export struct SettingsCenterPage {
     if (this.scrollTarget !== SettingsScrollTarget.None) { this.scheduleDetailScroll(); }
   }
 
-  aboutToDisappear(): void { this.detailScrollRevision++; }
+  aboutToDisappear(): void {
+    this.detailScrollRevision++;
+    this.stopPcNpuSelfTest();
+  }
 
   private openSection(id: SettingsSectionId): void {
     this.scrollTarget = SettingsScrollTarget.None;
@@ -454,6 +462,57 @@ export struct SettingsCenterPage {
         action();
       }
     }).catch(() => {});
+  }
+
+  private stopPcNpuSelfTest(): void {
+    if (!this.pcSelfTesting || this.pcSelfTestStopping) { return; }
+    this.pcSelfTestStopping = true;
+    this.pcSelfTestStatus = '正在等待当前操作结束…';
+    native.cancelPcNpuSelfTest();
+  }
+
+  private async runPcNpuSelfTest(): Promise<void> {
+    if (this.pcSelfTesting || this.localNpuExecutionMode !== 'pc_npu') { return; }
+    this.pcSelfTesting = true;
+    this.pcSelfTestStopping = false;
+    this.pcSelfTestReport = '';
+    this.pcSelfTestStatus = '正在准备模型…';
+    try {
+      await this.onPreparePcNpuSelfTest();
+      if (this.pcSelfTestStopping) {
+        this.pcSelfTestStatus = '自检已取消';
+        return;
+      }
+      this.pcSelfTestStatus = '正在检查分词、分层精度、单步与投机解码、注意力和视觉图，请留在本页。';
+      const report = await native.runPcNpuSelfTest();
+      const logs = pcNpuDiagnostics(native.getPcNpuLogs());
+      let env = '';
+      for (const line of logs.split('\n')) {
+        if (line.startsWith('OS=') || line.startsWith('[PC-NPU] hiai_version=') ||
+          line.startsWith('[PC-NPU] mode=')) {
+          env += line + '\n';
+        }
+      }
+      this.pcSelfTestReport = env + report;
+      const summary = report.trim().split('\n');
+      this.pcSelfTestStatus = summary[summary.length - 1];
+    } catch (e) {
+      this.pcSelfTestStatus = '未完成自检。' + String(e);
+    } finally {
+      this.pcSelfTesting = false;
+      this.pcSelfTestStopping = false;
+    }
+  }
+
+  private async copyPcSelfTestReport(): Promise<void> {
+    if (!this.pcSelfTestReport.length) { return; }
+    try {
+      await pasteboard.getSystemPasteboard().setData(
+        pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, this.pcSelfTestReport));
+      showToastSafely('已复制 PC-NPU 自检报告', 1800);
+    } catch (e) {
+      showToastSafely('复制失败，请检查剪贴板权限。', 2400);
+    }
   }
 
   private async copyPcNpuDiagnostics(): Promise<void> {
@@ -1490,8 +1549,30 @@ export struct SettingsCenterPage {
           this.NpuExecutionModeButton('PC-NPU', 'pc_npu')
         }.width('100%')
         if (this.localNpuExecutionMode === 'pc_npu') {
-          Text('仅限麒麟 X90。默认使用 W4A16 推理，支持单图对话和投机解码。推荐仓库仍标为 W4A8（约 3.49 GB），已有权重可直接复用。')
+          Text('仅限麒麟 X90。默认使用 W4A16 单步解码，支持单图对话。已有 W4A8 权重可直接复用。')
             .fontSize(13).fontColor($r('app.color.ui_text_secondary')).width('100%')
+          Text('自检使用固定问题“你是谁？”和合成图像。报告只保存在本页，不含聊天记录。')
+            .fontSize(13).fontColor($r('app.color.ui_text_secondary')).width('100%')
+          Row({ space: 8 }) {
+            Button(this.pcSelfTesting ? '停止自检' : '一键自检')
+              .height(SETTINGS_BUTTON_HEIGHT).fontSize(14).layoutWeight(1)
+              .enabled(!this.pcSelfTestStopping)
+              .onClick(async (): Promise<void> => {
+                if (this.pcSelfTesting) {
+                  this.stopPcNpuSelfTest();
+                } else {
+                  await this.runPcNpuSelfTest();
+                }
+              })
+            Button('复制自检报告')
+              .height(SETTINGS_BUTTON_HEIGHT).fontSize(14).layoutWeight(1)
+              .enabled(!this.pcSelfTesting && this.pcSelfTestReport.length > 0)
+              .onClick(async (): Promise<void> => { await this.copyPcSelfTestReport(); })
+          }.width('100%')
+          if (this.pcSelfTestStatus.length > 0) {
+            Text(this.pcSelfTestStatus)
+              .fontSize(13).fontColor($r('app.color.ui_text_secondary')).width('100%')
+          }
           Button('复制 PC-NPU 诊断日志')
             .width('100%').height(SETTINGS_BUTTON_HEIGHT).fontSize(14)
             .onClick(async (): Promise<void> => { await this.copyPcNpuDiagnostics(); })
@@ -1516,6 +1597,7 @@ export struct SettingsCenterPage {
 
   @Builder NpuExecutionModeButton(label: string, mode: string) {
     Button(label)
+      .enabled(!this.pcSelfTesting)
       .height(SETTINGS_BUTTON_HEIGHT)
       .layoutWeight(1)
       .fontSize(14)
