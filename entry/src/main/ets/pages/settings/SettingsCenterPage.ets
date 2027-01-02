@@ -1,4 +1,4 @@
-import { isPcNpuDevice, pcNpuDiagnostics } from '../../utils/PcNpu';
+import { isPcNpuDevice, pcNpuDiagnostics, pcNpuTraceStatus } from '../../utils/PcNpu';
 import { pasteboard } from '@kit.BasicServicesKit';
 import native from 'libentry.so';
 import { AppTheme } from '../../utils/AppTheme';
@@ -483,7 +483,7 @@ export struct SettingsCenterPage {
         this.pcSelfTestStatus = '自检已取消';
         return;
       }
-      this.pcSelfTestStatus = '正在检查分词、分层精度、单步与投机解码、注意力和视觉图，请留在本页。';
+      this.pcSelfTestStatus = '正在检查分词、解码、前三层算子精度、注意力和视觉图，请留在本页。';
       const report = await native.runPcNpuSelfTest();
       const logs = pcNpuDiagnostics(native.getPcNpuLogs());
       let env = '';
@@ -495,8 +495,7 @@ export struct SettingsCenterPage {
         }
       }
       this.pcSelfTestReport = env + report;
-      const summary = report.trim().split('\n');
-      this.pcSelfTestStatus = summary[summary.length - 1];
+      this.pcSelfTestStatus = pcNpuTraceStatus(report);
     } catch (e) {
       this.pcSelfTestStatus = '未完成自检。' + String(e);
       if (e instanceof Error && (e as Error).message.startsWith('step=load ')) {

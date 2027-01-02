@@ -340,7 +340,7 @@ assert.equal(settingsOutput.diagnostics.filter(item => item.category === ts.Diag
 const scrollExported = {};
 const pcNative = {}, pcClipboard = {};
 vm.runInNewContext(settingsOutput.outputText, { exports: scrollExported, FrameCallback: class {},
-  Error, native: pcNative, pcNpuDiagnostics: pc.pcNpuDiagnostics, pasteboard: pcClipboard,
+  Error, native: pcNative, pcNpuDiagnostics: pc.pcNpuDiagnostics, pcNpuTraceStatus: pc.pcNpuTraceStatus, pasteboard: pcClipboard,
   SettingsSectionId: { ModelAgents: 2 }, SettingsScrollTarget: { None: 0, LocalModelDownload: 1 },
   normalizeLocalModelRepo, showToastSafely: () => {},
   Edge: { Top: 'top', Bottom: 'bottom' }, isSettingsSectionSelected: id => id >= 0, normalizeSettingsSectionId: id => id });
@@ -374,6 +374,18 @@ test('PC self-test keeps failure details, excludes private logs and ignores dupl
   assert.match(copied, /load_result=ok execution=pending/);
   assert.match(copied, /hiai_version=800\ncase=block FAIL/);
   assert.doesNotMatch(copied, /PRIVATE|device_id|98765/);
+});
+test('PC operator diagnostics flag the first deviation only when production outputs agree', () => {
+  const report = 'trace_first_ref pos=1 layer=0 op=conv l2=0.10\ntrace_first_local pos=1 layer=0 op=conv l2=0.10\n';
+  const tail = '\nstatus=FAIL first_failure=block\n';
+  const ok = pc.pcNpuTraceStatus(report + 'case=operator_trace FAIL pair=aligned' + tail);
+  assert.match(ok, /status=FAIL first_failure=block/);
+  assert.match(ok, /参考偏差.*pos=1 layer=0 op=conv/);
+  assert.match(ok, /复算偏差.*op=conv/);
+  const changed = pc.pcNpuTraceStatus(report + 'case=operator_trace FAIL pair=changed' + tail);
+  assert.match(changed, /原图输出不一致/);
+  assert.doesNotMatch(changed, /op=conv/);
+  assert.equal(pc.pcNpuTraceStatus(report + 'status=CANCELLED\n'), 'status=CANCELLED');
 });
 test('PC model loading errors retain the graph and failure stage without copying local paths', async () => {
   const { page } = scrollProbe();

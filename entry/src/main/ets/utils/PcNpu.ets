@@ -66,3 +66,28 @@ export function pcNpuDiagnostics(nativeLogs: string): string {
   let summary = controlSummary(lines);
   return system + '\n' + (summary.length > 0 ? summary + '\n' : '') + lines.join('\n');
 }
+
+// Keep the native report intact for copying. Only show the first threshold
+// crossing when the instrumented and ordinary graphs agree on their outputs.
+export function pcNpuTraceStatus(report: string): string {
+  let lines = report.trim().split('\n');
+  let status = lines[lines.length - 1];
+  if (status.startsWith('status=CANCELLED')) { return status; }
+  let reference = '';
+  let local = '';
+  let matched = false;
+  for (const line of lines) {
+    if (line.startsWith('case=operator_trace ')) {
+      if (line.includes(' pair=changed')) {
+        return status + '\n诊断图与原图输出不一致，暂不能据此定位。请复制自检报告。';
+      }
+      matched = line.includes(' pair=aligned');
+      if (!matched) { return status + '\n逐算子检查未完成，请复制自检报告。'; }
+    }
+    if (line.startsWith('trace_first_ref pos=')) { reference = line.substring('trace_first_ref '.length); }
+    if (line.startsWith('trace_first_local pos=')) { local = line.substring('trace_first_local '.length); }
+  }
+  if (matched && reference.length > 0) { status += '\n首个参考偏差（从 0 开始计数） ' + reference; }
+  if (matched && local.length > 0) { status += '\n首个算子复算偏差 ' + local; }
+  return status;
+}
