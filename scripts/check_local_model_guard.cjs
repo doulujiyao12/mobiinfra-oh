@@ -199,6 +199,7 @@ test('PC-NPU v4 reports only measured control outcomes for the current session',
   const start = '[PC-NPU] load runtime=x90-resident-v4\n';
   const summary = start + '[PC-NPU] diagnosis=OH_NNExecutor_Construct failed before embedding on p0a';
   assert.match(pc.pcNpuDiagnostics(summary + ' w4a8=construct_null w4a16=run_ok'), /W4A16 单算子通过/);
+  assert.match(pc.pcNpuDiagnostics(summary + ' activation=w4a16 w4a16=run_ok'), /完整模型的首组投影图/);
   assert.match(pc.pcNpuDiagnostics(summary + ' w4a8=run_ok mixed=construct_null'), /切片后创建执行器失败/);
   assert.match(pc.pcNpuDiagnostics(summary + ' w4a8=run_ok mixed=run_ok'), /混合图均通过/);
   assert.doesNotMatch(pc.pcNpuDiagnostics(summary + ' w4a8=mismatch mixed=run_ok'), /均通过/);
@@ -246,11 +247,15 @@ test('PC-NPU accepts OMC, bypasses phone OPP preparation and blocks cross-loadin
   assert.equal(await app.ensureLocalModelLoaded(), true);
   assert.equal(calls.mode, 'pc_npu');
   app.modelLoaded = false;
+  files.get(cfg).content = JSON.stringify({format: 'kirin_x90_paged_w4a16_v1'});
+  assert.equal(await app.ensureLocalModelLoaded(), true);
+  assert.equal(calls.mode, 'pc_npu');
+  app.modelLoaded = false;
   for (const mode of ['cpu','offline_npu2','online','full_npu']) {
     app.localNpuExecutionMode = mode;
     assert.equal(await app.ensureLocalModelLoaded(), false);
   }
-  assert.equal(calls.loads, 1);
+  assert.equal(calls.loads, 2);
   deviceInfo.deviceType = 'phone';
 });
 function installedModel(repo=defaultRepo, extra={}) {

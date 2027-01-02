@@ -9,3 +9,4 @@ export const LEGACY_DEFAULT_MODELSCOPE_MNN_REPOS: string[] = [
 
 export const PC_NPU_REPO: string = 'fengerhu1/Qwen3.5-2B-X90-W4A8-Paged';
 export const PC_NPU_FORMAT: string = 'kirin_x90_paged_w4a8_v1';
+export const PC_NPU_W4A16_FORMAT: string = 'kirin_x90_paged_w4a16_v1';

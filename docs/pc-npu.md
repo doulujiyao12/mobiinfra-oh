@@ -6,15 +6,15 @@
 
 1. 在 DevEco Studio 中按主 README 配置签名，构建 ARM64 entry，安装到鸿蒙 PC。
 2. 在「我的 → 模型与智能体 → 本地模型 → 推理方式」选择 **PC-NPU**。该选项仅向系统设备类型为 `2in1` 或 `pc` 的设备展示。设备类型无法保证驱动或芯片兼容。
-3. 到「本地模型下载 → 推荐模型」点击「下载」或「使用」。默认仓库为 [fengerhu1/Qwen3.5-2B-X90-W4A8-Paged](https://www.modelscope.cn/models/fengerhu1/Qwen3.5-2B-X90-W4A8-Paged)。下载约 3.49 GB（3.25 GiB），无需令牌。保留下载器生成的目录和完成标记。模型包包含 58 张 OMC、端口描述、视觉常量、分词器和配置。
+3. 到「本地模型下载 → 推荐模型」点击「下载」或「使用」。默认仓库为 [fengerhu1/Qwen3.5-2B-X90-W4A8-Paged](https://www.modelscope.cn/models/fengerhu1/Qwen3.5-2B-X90-W4A8-Paged)。已安装原包的用户直接选择「使用」。首次下载约 3.49 GB（3.25 GiB），无需令牌。保留下载器生成的目录和完成标记。模型包包含 58 张 OMC、端口描述、视觉常量、分词器和配置。
 4. 打开「聊天 → 本地」，发送「你好，1加1等于多少？」。再发一张截图询问内容，测试追问、停止、重启后继续对话。Profile 页支持单次测试，报告首 token 延迟和解码速度。
 5. 暂停下载或等待推理结束后可切换回手机模式。App 会恢复进入 PC-NPU 前选择的模型和仓库，已下载的 PC 包会保留。CPU、在线、离线及全图 NPU 保持原来的入口和可用状态。
 
 ## 运行方式与限制
 
-- `libentry.so` 继续链接固定版本的 `libmobi_inference.so`。仅 PC-NPU 加载时才会通过 `dlopen` 打开 `libmobi_pc_npu.so`，校验 `mobi_pc_api_v1`。手机模式不加载 PC 插件。切换后释放模型资源，保留已加载的插件句柄供排队回调使用。共用 ARM64 应用包增加约 7.2 MB 的未压缩动态库，其中约 5.9 MB 用于备用图。
-- 下载器复用 ModelScope 的递归文件清单、分段续传及校验。选择 PC 后应用读取 `kirin_x90_paged_w4a8_v1` 格式，跳过手机自定义 OPP 准备和 MNN 配置改写。主聊天入口会拒绝跨格式加载。
-- ViT 和 LLM 使用 X90 OMC。主要线性投影采用 W4A8。CPU 负责分词、图片预处理、图调度及分页管理等工作。每轮重建提示并按 512 token 分块预填充，保留单行解码和 4 行 MTP 验证图。输入可以跨多页，历史增长仍受内存和时延影响。超过模型原生 262144 位置的效果没有验证。
+- `libentry.so` 继续链接固定版本的 `libmobi_inference.so`。仅 PC-NPU 加载时才会通过 `dlopen` 打开 `libmobi_pc_npu.so`，校验 `mobi_pc_api_v1`。手机模式不加载 PC 插件。切换后释放模型资源，保留已加载的插件句柄供排队回调使用。共用 ARM64 应用包增加约 7.45 MB 的未压缩动态库，其中约 5.97 MB 用于 W4A16 图结构、指令和重排参数。
+- 下载器复用 ModelScope 的递归文件清单、分段续传及校验。选择 PC 后应用兼容 `kirin_x90_paged_w4a8_v1` 和 `kirin_x90_paged_w4a16_v1` 两种格式，跳过手机自定义 OPP 准备和 MNN 配置改写。主聊天入口会拒绝跨格式加载。
+- ViT 和 LLM 使用 X90 OMC。主要线性投影默认使用 W4A16。使用原 W4A8 下载时，每张投影图首次加载会重排分组 INT4 权重和 FP16 缩放与校正参数。每次只临时重建一张 OMC，原文件保持不变。独立 W4A16 包可直接加载。CPU 负责分词、图片预处理、图调度及分页管理等工作。每轮重建提示并按 512 token 分块预填充，保留单行解码和 4 行 MTP 验证图。输入可以跨多页，历史增长仍受内存和时延影响。超过模型原生 262144 位置的效果没有验证。
 - 默认 `decode=mtp`。PC 插件按需加载，成功创建的图在视觉、预填充、生成、重试和后续请求间复用，直到卸载或切换模型。PC 模式忽略旧配置里的 `model_budget_mib=2048` 及旧版 40 张图的常驻上限。重置聊天会清空会话历史，保留图。对照测试可在模型配置中将 `decode` 设为 `block`，重新加载后使用相同提示比较。停止请求在两次图执行之间生效。
 - 每条消息支持一张 JPEG 或 PNG，固定输入为 256×608。保留最近一张图片及文字历史，恢复时若图片不存在仍可使用文字。Agent 前缀会和当前步骤拼接执行，当前版本没有跨步骤 KV 复用。
 
@@ -22,11 +22,12 @@
 
 同签名覆盖安装新版 App 后可继续使用原下载目录。尝试自动加载一次，再到「我的 → 模型与智能体 → 本地模型 → 推理方式 → PC-NPU」点击「复制 PC-NPU 诊断日志」。失败后请在退出应用或重新加载之前复制。无需提前开启 Debug。最近一次加载的日志仅保存在当前进程内，保留前 40 行和最近 280 行，隐藏文件路径、设备 ID，不记录对话内容。清空运行日志也会清除此记录。
 
-- 首行记录系统、API 和设备类型。找到 `runtime=x90-resident-v4`、`unix_ms` 和 `hiai_version`。缺少可选 HiAI 接口时会标注不可用。
+- 首行记录系统、API 和设备类型。找到 `runtime=x90-resident-v5`、`unix_ms` 和 `hiai_version`。缺少可选 HiAI 接口时会标注不可用。
 - `source=file` 使用原图，`source=buffer` 通过映射传入原始字节。`options=npu_only` 表示已设置设备顺序并关闭硬件回退。`compatibility` 为设备接口返回的原值。`step`、`ret` 和 `resident` 分别表示失败阶段、可用的返回码和此前已驻留的图数。
-- `source=native_io` 表示尝试新的备选图。插件保留已下载的 W4 权重，按原图内部精度调整端口，减少外层类型转换。`level=verified_omc` 表示原文件和重建结果都通过 CRC 校验。`compact_skipped` 后出现 `source_mismatch` 或 `map_or_size` 时，先确认模型版本及下载是否完整。
+- 原下载包应显示 `activation=w4a16 weights=repack_w4a8`。投影图应显示 `level=verified_omc`、两项 CRC 通过、`repack_ms` 耗时及 `source=w4a16`。嵌入和注意力直接复用原图。独立 W4A16 包显示 `weights=direct`。
+- 如果出现 `step=repack_w4a16`，先检查图名和 `reason`。`source_map_or_size` 或 `source_mismatch` 表示需核对原包版本和文件完整性。`invalid_metadata`、`invalid_weight_span` 或 `output_mismatch` 需要核对插件和构建产物。`allocation_failed` 表示申请临时缓冲区失败。
 - `level=graph_ready` 表示执行器和张量准备成功。`level=run_ok` 表示首次执行及输出拷贝完成。`done rows=` 表示请求结束。第二次发送相同短问题时检查 `graph_loads` 和 `cache_hits`。图在模型切换或卸载前常驻。
-- 默认 MTP 会在 embedding 之前先尝试 `p0a`，创建执行器失败后再尝试 `v0a` 和 `d0a`。4 行使用验证图，1 行使用单步解码。全部失败后才运行三个合成小图，原模型的 `h0`、`mp`、`p0b`、`att1`、`e0` 仅做加载探测。
+- 默认 MTP 会在 embedding 之前先尝试 `p0a`，创建执行器失败后再尝试 `v0a` 和 `d0a`。4 行使用验证图，1 行使用单步解码。全部失败后才运行 W4A16 合成小图，原模型的 `h0`、`mp`、`p0b`、`att1`、`e0` 仅做加载探测。
 
 复制内容中的 `diagnosis=` 汇总各图结果。`construct_null` 表示创建执行器时返回空指针，`run_failed` 表示后续运行失败，`mismatch` 表示与参考值的最大逐行相对 L2 超过 1e-4。若小图通过但实际模型失败，仍需核对大图和系统资源。若 NNRT 只返回空指针，用 DevEco Studio 查看同一时段 `MobiPcNpu`、HiAI 和 NNRT 的系统 HiLog。App 无法读取驱动没有公开的内部错误。
 
@@ -44,8 +45,8 @@
 export ENGINE=../mobiinfer
 export OH=/path/to/openharmony/native
 export OUT="$(mktemp -d)"
-# 使用与当前模型匹配的备用图数据，生成步骤见引擎的 project/harmony/pc_npu/README.md
-export X90_COMPACT_PATH=/path/to/native.bin
+# 升级数据的生成步骤见引擎的 project/harmony/pc_npu/README.md
+export X90_W4A16_PATH=/path/to/w4a16.bin
 export X90_CONTROLS=/path/to/controls/device
 bash "$ENGINE/project/harmony/pc_npu/build.sh"
 cp "$OUT/libmobi_pc_npu.so" entry/libs/arm64-v8a/

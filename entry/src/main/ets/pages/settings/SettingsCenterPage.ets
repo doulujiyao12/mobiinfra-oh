@@ -1490,7 +1490,7 @@ export struct SettingsCenterPage {
           this.NpuExecutionModeButton('PC-NPU', 'pc_npu')
         }.width('100%')
         if (this.localNpuExecutionMode === 'pc_npu') {
-          Text('仅限麒麟 X90。请下载推荐模型 Qwen3.5-2B W4A8（约 3.49 GB），支持单图对话和投机解码。')
+          Text('仅限麒麟 X90。默认使用 W4A16 推理，支持单图对话和投机解码。推荐仓库仍标为 W4A8（约 3.49 GB），已有权重可直接复用。')
             .fontSize(13).fontColor($r('app.color.ui_text_secondary')).width('100%')
           Button('复制 PC-NPU 诊断日志')
             .width('100%').height(SETTINGS_BUTTON_HEIGHT).fontSize(14)

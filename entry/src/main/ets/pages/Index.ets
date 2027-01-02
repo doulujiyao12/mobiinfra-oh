@@ -248,7 +248,7 @@ import {
 } from '../config/DefaultEndpointConfig';
 import {
   DEFAULT_MODELSCOPE_MNN_REPO,
-  PC_NPU_REPO, PC_NPU_FORMAT,
+  PC_NPU_REPO, PC_NPU_FORMAT, PC_NPU_W4A16_FORMAT,
   LEGACY_DEFAULT_MODELSCOPE_MNN_REPOS
 } from '../config/ModelDownloadConfig';
 import { isPcNpuDevice, isPcNpuConfig } from '../utils/PcNpu';
@@ -1029,7 +1029,7 @@ struct Index {
       this.refreshDownloadedModels();
     }
     if (enteringPc) {
-      this.output = '已切换为 PC-NPU。请在本地模型下载中使用麒麟 X90 专用的 Qwen3.5-2B W4A8 模型。';
+      this.output = '已切换为 PC-NPU。麒麟 X90 默认使用 W4A16 推理，可直接复用已下载的 Qwen3.5-2B W4A8 权重。';
     } else if (normalized === 'cpu') {
       this.output = '已切换为全 CPU。下次加载模型时，LLM、VIT、视觉分块及其他本地模型模块都会使用 CPU。';
     } else if (normalized === 'full_npu') {
@@ -5193,7 +5193,7 @@ struct Index {
 
       // 修改 JSON。
       let configObj = ArkJSON.parse(content) as JsonMap;
-      if (configObj['format'] === PC_NPU_FORMAT) {
+      if (configObj['format'] === PC_NPU_FORMAT || configObj['format'] === PC_NPU_W4A16_FORMAT) {
         this.output = 'PC-NPU 不使用 MNN 的 CPU 线程数，模型配置已保留。';
         return;
       }
@@ -5908,7 +5908,7 @@ struct Index {
       fs.closeSync(file);
       let content = util.TextDecoder.create('utf-8').decodeWithStream(new Uint8Array(buf));
       let root = ArkJSON.parse(content) as JsonMap;
-      if (root['format'] === PC_NPU_FORMAT) { return; }
+      if (root['format'] === PC_NPU_FORMAT || root['format'] === PC_NPU_W4A16_FORMAT) { return; }
       let jinja = root['jinja'] as JsonMap;
       if (!jinja) {
         jinja = {};
