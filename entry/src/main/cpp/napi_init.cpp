@@ -80,8 +80,17 @@ static napi_value GetLogs(napi_env env, napi_callback_info) {
     return ret;
 }
 
+static napi_value GetPcNpuLogs(napi_env env, napi_callback_info) {
+    std::string snapshot;
+    if (auto read = PcNpu::logReader().load()) read(&snapshot, collectString);
+    napi_value ret;
+    napi_create_string_utf8(env, snapshot.c_str(), snapshot.size(), &ret);
+    return ret;
+}
+
 static napi_value ClearLogs(napi_env env, napi_callback_info) {
     mobi_clear_logs_v1();
+    if (auto read = PcNpu::logReader().load()) read(nullptr, nullptr);
     napi_value ret;
     napi_create_string_utf8(env, "ok", 2, &ret);
     return ret;
@@ -886,6 +895,7 @@ static napi_value Init(napi_env env, napi_value exports) {
         {"initLogFile",  nullptr, InitLogFile,        nullptr, nullptr, nullptr, napi_default, nullptr},
         {"setDebugLogging", nullptr, SetDebugLogging, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"getLogs",      nullptr, GetLogs,            nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"getPcNpuLogs", nullptr, GetPcNpuLogs,       nullptr, nullptr, nullptr, napi_default, nullptr},
         {"clearLogs",    nullptr, ClearLogs,          nullptr, nullptr, nullptr, napi_default, nullptr},
     };
     napi_define_properties(env, exports, sizeof(desc) / sizeof(desc[0]), desc);

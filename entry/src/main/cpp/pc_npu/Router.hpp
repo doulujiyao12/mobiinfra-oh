@@ -6,6 +6,12 @@
 #include <mutex>
 
 namespace PcNpu {
+// Keep the optional log reader even if execute(MOBI_LOAD) fails. Querying
+// logs on a phone never opens the PC plugin.
+inline std::atomic<decltype(&mobi_pc_logs_v1)>& logReader() {
+    static std::atomic<decltype(&mobi_pc_logs_v1)> reader{nullptr};
+    return reader;
+}
 inline std::atomic<const MobiPcApi*>& active() {
     static std::atomic<const MobiPcApi*> api{nullptr};
     return api;
@@ -23,7 +29,10 @@ inline const MobiPcApi* plugin() {
         auto entry = reinterpret_cast<decltype(&mobi_pc_api_v1)>(dlsym(handle, "mobi_pc_api_v1"));
         auto* pc = entry ? entry() : nullptr;
         if (pc && pc->version == 1 && pc->reserve && pc->execute && pc->cancel && pc->busy && pc->restore &&
-            pc->abandon && pc->reset && pc->unload) return pc;
+            pc->abandon && pc->reset && pc->unload) {
+            logReader().store(reinterpret_cast<decltype(&mobi_pc_logs_v1)>(dlsym(handle, "mobi_pc_logs_v1")));
+            return pc;
+        }
         dlclose(handle);
         return nullptr;
     }();

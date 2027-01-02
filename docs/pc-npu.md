@@ -20,14 +20,15 @@
 
 ## X90 执行器创建失败
 
-更新 App 后可以继续使用原来的模型。建议通过同签名覆盖安装保留下载目录。打开「我的 → 开启 Debug」，用 PC-NPU 连续发送两次相同的短问题。进入「我的 → 模型与智能体 → 本地模型 → PC-NPU」点击「复制 PC-NPU 诊断日志」。也可在「Runtime Logs → Native」查找 `[PC-NPU]`。App 不会自动发送日志。
+同签名覆盖安装新版 App 后可继续使用原下载目录。尝试自动加载一次，再到「我的 → 模型与智能体 → 本地模型 → 推理方式 → PC-NPU」点击「复制 PC-NPU 诊断日志」。失败后请在退出应用或重新加载之前复制。无需提前开启 Debug。最近一次加载的日志仅保存在当前进程内，保留前 40 行和最近 280 行，隐藏文件路径、设备 ID，不记录对话内容。清空运行日志也会清除此记录。
 
-- 首行应包含 `runtime=x90-resident-v3` 和 `compact=enabled`。默认 MTP 路径会先在 `resident=0` 时尝试 `p0a`，随后才加载词嵌入。成功的探测会复用同一执行器。`level=graph_ready` 表示已就绪，`level=run_ok` 表示该图首次同步执行和输出拷贝成功。完整请求以 `done rows=...` 为准。
-- `source=file` 使用原 OMC。若执行器创建失败，`source=buffer` 会映射同一文件，在系统提供对应接口时显式指定 NPU 并关闭硬件回退。`options=npu_only` 表示两项设置均成功。若构造仍失败，插件会在可用时记录 [HiAI 兼容性检查](https://developer.huawei.com/consumer/en/doc/harmonyos-references/cannkit-hiai-helper-8h/) 结果。0 表示兼容，1 表示不兼容。兼容性检查通过也可能在创建执行器时失败。
-- `source=compact` 表示插件正在尝试用另一种链接配置编译的 OMC。48 张备用图的 W4A8 指令和权重与原图一致。插件在私有内存映射中组合备用图和已下载的权重，核对原文件和还原结果的 CRC32，不写回原文件。若出现 `compact_skipped reason=source_mismatch`，请核对模型版本或下载完整性。备用图创建成功后会优先使用该方式加载后续有匹配记录的图。
-- 如果预填充图仍无法创建执行器，插件会在输出首个 token 前，用新的 KV 和递归状态从头重试。每个预填充块仍至多 512 token。`prefill_rows=16` 是原始路径，`4` 复用验证图并保留 MTP，`1` 复用逐行图并切到普通解码。后两种可能更慢，结果也可能受舍入差异影响。成功后记住本次加载可用的行数。已开始流式输出或主动取消的请求不会重放。
-- 若三种行数均失败，请保留从 `load runtime=` 到失败摘要的日志。对照图依次为单投影 `h0`、多投影 `mp` 和 `p0b`、注意力 `att1`、词嵌入 `e0`。这些探测只创建执行器。若 `h0` 成功而两个多投影图都失败，优先检查多内核图的加载。若全部投影图失败而后两项成功，需进一步检查系统 HiAI 版本和 W4A8 内核支持。仅凭这些信号无法确定驱动内部原因。
-- `graph_loads` 和 `cache_hits` 统计本次成功尝试中图的首次加载和复用次数。`resident_file_bytes` 为当时已驻留 OMC 文件大小之和，实际的设备内存还包含运行时工作区、张量等。系统允许读取时，失败记录包含进程 `VmRSS_kib` 和整机 `MemAvailable_kib`。这些数值不能确定 NPU 的剩余内存。系统明确返回内存错误时会打印 `OH_NN_MEMORY_ERROR`，单独的 `result=nullptr` 只表示创建失败。
+- 首行记录系统、API 和设备类型。找到 `runtime=x90-resident-v4`、`unix_ms` 和 `hiai_version`。缺少可选 HiAI 接口时会标注不可用。
+- `source=file` 使用原图，`source=buffer` 通过映射传入原始字节。`options=npu_only` 表示已设置设备顺序并关闭硬件回退。`compatibility` 为设备接口返回的原值。`step`、`ret` 和 `resident` 分别表示失败阶段、可用的返回码和此前已驻留的图数。
+- `source=native_io` 表示尝试新的备选图。插件保留已下载的 W4 权重，按原图内部精度调整端口，减少外层类型转换。`level=verified_omc` 表示原文件和重建结果都通过 CRC 校验。`compact_skipped` 后出现 `source_mismatch` 或 `map_or_size` 时，先确认模型版本及下载是否完整。
+- `level=graph_ready` 表示执行器和张量准备成功。`level=run_ok` 表示首次执行及输出拷贝完成。`done rows=` 表示请求结束。第二次发送相同短问题时检查 `graph_loads` 和 `cache_hits`。图在模型切换或卸载前常驻。
+- 默认 MTP 会在 embedding 之前先尝试 `p0a`，创建执行器失败后再尝试 `v0a` 和 `d0a`。4 行使用验证图，1 行使用单步解码。全部失败后才运行三个合成小图，原模型的 `h0`、`mp`、`p0b`、`att1`、`e0` 仅做加载探测。
+
+复制内容中的 `diagnosis=` 汇总各图结果。`construct_null` 表示创建执行器时返回空指针，`run_failed` 表示后续运行失败，`mismatch` 表示与参考值的最大逐行相对 L2 超过 1e-4。若小图通过但实际模型失败，仍需核对大图和系统资源。若 NNRT 只返回空指针，用 DevEco Studio 查看同一时段 `MobiPcNpu`、HiAI 和 NNRT 的系统 HiLog。App 无法读取驱动没有公开的内部错误。
 
 ## 真机排查
 
@@ -44,7 +45,8 @@ export ENGINE=../mobiinfer
 export OH=/path/to/openharmony/native
 export OUT="$(mktemp -d)"
 # 使用与当前模型匹配的备用图数据，生成步骤见引擎的 project/harmony/pc_npu/README.md
-export X90_COMPACT_PATH=/path/to/compact.bin
+export X90_COMPACT_PATH=/path/to/native.bin
+export X90_CONTROLS=/path/to/controls/device
 bash "$ENGINE/project/harmony/pc_npu/build.sh"
 cp "$OUT/libmobi_pc_npu.so" entry/libs/arm64-v8a/
 cp "$OUT/mobi_pc_npu.h" "$OUT/SHA256SUMS" entry/src/main/cpp/pc_npu/

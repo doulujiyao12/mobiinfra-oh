@@ -16,6 +16,27 @@ export function isPcNpuConfig(path: string): boolean {
   }
 }
 
+function controlSummary(lines: string[]): string {
+  for (let i = lines.length - 1; i >= 0; i--) {
+    let line = lines[i];
+    if (!line.startsWith('[PC-NPU] diagnosis=')) { continue; }
+    if (line.includes(' w4a8=construct_null') && line.includes(' w4a16=run_ok')) {
+      return '同尺寸 W4A16 单算子通过，W4A8 单算子创建执行器失败。';
+    }
+    if (line.includes(' w4a8=run_ok') && line.includes(' mixed=construct_null')) {
+      return 'W4A8 单算子通过，加入类型转换和切片后创建执行器失败。';
+    }
+    if (line.includes(' w4a8=run_ok') && line.includes(' mixed=run_ok')) {
+      return '小型 W4A8 单算子和混合图均通过，目标模型仍失败。请对照各图的形状和加载记录。';
+    }
+    if (line.includes(' w4a8=construct_null') && line.includes(' w4a16=construct_null')) {
+      return '两种独立投影均无法创建执行器，请结合系统 HiAI 日志排查。';
+    }
+    break;
+  }
+  return '';
+}
+
 // Exclude unrelated logs (including chat text), paths and device identifiers.
 export function pcNpuDiagnostics(nativeLogs: string): string {
   let lines: string[] = [];
@@ -32,5 +53,6 @@ export function pcNpuDiagnostics(nativeLogs: string): string {
   if (lines.length > 320) {
     lines = lines.slice(0, 40).concat(lines.slice(-280));
   }
-  return system + '\n' + lines.join('\n');
+  let summary = controlSummary(lines);
+  return system + '\n' + (summary.length > 0 ? summary + '\n' : '') + lines.join('\n');
 }

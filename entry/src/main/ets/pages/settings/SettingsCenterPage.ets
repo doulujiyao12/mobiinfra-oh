@@ -457,11 +457,11 @@ export struct SettingsCenterPage {
   }
 
   private async copyPcNpuDiagnostics(): Promise<void> {
-    if (!this.debugEnabled || this.localNpuExecutionMode !== 'pc_npu') { return; }
+    if (this.localNpuExecutionMode !== 'pc_npu') { return; }
     try {
-      let summary = pcNpuDiagnostics(native.getLogs());
+      let summary = pcNpuDiagnostics(native.getPcNpuLogs() || native.getLogs());
       if (summary.length === 0) {
-        showToastSafely('请保持 Debug 开启，先用 PC-NPU 发送一次消息', 2400);
+        showToastSafely('还没有 PC-NPU 日志，请先尝试加载模型', 2400);
         return;
       }
       await pasteboard.getSystemPasteboard().setData(
@@ -1492,11 +1492,9 @@ export struct SettingsCenterPage {
         if (this.localNpuExecutionMode === 'pc_npu') {
           Text('仅限麒麟 X90。请下载推荐模型 Qwen3.5-2B W4A8（约 3.49 GB），支持单图对话和投机解码。')
             .fontSize(13).fontColor($r('app.color.ui_text_secondary')).width('100%')
-          if (this.debugEnabled) {
-            Button('复制 PC-NPU 诊断日志')
-              .width('100%').height(SETTINGS_BUTTON_HEIGHT).fontSize(14)
-              .onClick(async (): Promise<void> => { await this.copyPcNpuDiagnostics(); })
-          }
+          Button('复制 PC-NPU 诊断日志')
+            .width('100%').height(SETTINGS_BUTTON_HEIGHT).fontSize(14)
+            .onClick(async (): Promise<void> => { await this.copyPcNpuDiagnostics(); })
         }
       }
     }.width('100%').padding(16)

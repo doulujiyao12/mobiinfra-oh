@@ -14,3 +14,5 @@ struct MobiPcApi {
     const char* (*restore)(const MobiString*, uint32_t count);
 };
 extern "C" MOBI_API const MobiPcApi* mobi_pc_api_v1();
+// Optional PC-only diagnostics. A null writer clears the in-memory snapshot.
+extern "C" MOBI_API void mobi_pc_logs_v1(void* context, MobiWrite write);

@@ -14,6 +14,7 @@ uint64_t reserve(uint32_t) {
 }
 void abandon(uint32_t, uint64_t) { reserved = false; }
 int execute(const MobiRequestV1* r) {
+    if (r->operation == MOBI_LOAD && r->input.length) return 0;
     if (r->operation == MOBI_LOAD) loaded = true;
     assert(loaded);
     r->result(r->context, "pc", 2);
@@ -29,6 +30,9 @@ const char* restore(const MobiString*, uint32_t) { return "ok"; }
 extern "C" const MobiPcApi* mobi_pc_api_v1() {
     static const MobiPcApi api{1, reserve, abandon, execute, cancel, busy, reset, unload, restore};
     return &api;
+}
+extern "C" void mobi_pc_logs_v1(void* ctx, MobiWrite write) {
+    if (write) write(ctx, "diagnosis", 9);
 }
 #else
 static int releases = 0;
@@ -53,13 +57,20 @@ int main(int argc, char**) {
         assert(PcNpu::execute(nullptr, r) && reply == "phone");
     }
     assert(!dlopen("libmobi_pc_npu.so", RTLD_NOW | RTLD_NOLOAD));
+    assert(!PcNpu::logReader().load());
     r.backend = "pc_npu";
     if (argc > 1) {
         assert(!PcNpu::execute(nullptr, r) && reply.find("unavailable") != std::string::npos);
         assert(releases == 0 && !PcNpu::active().load());
         return 0;
     }
-    assert(PcNpu::execute(nullptr, r) && reply == "pc" && releases == 1);
+    r.input = {"fail", 4};
+    assert(!PcNpu::execute(nullptr, r) && !PcNpu::active().load());
+    assert(PcNpu::logReader().load());
+    PcNpu::logReader().load()(r.context, r.result);
+    assert(reply == "diagnosis");
+    r.input = {};
+    assert(PcNpu::execute(nullptr, r) && reply == "pc" && releases == 2);
     const auto* pc = PcNpu::active().load();
     assert(pc && pc->version == 1);
     r.operation = MOBI_CHAT;
@@ -77,6 +88,6 @@ int main(int argc, char**) {
     r.operation = MOBI_CHAT;
     assert(!PcNpu::execute(pc, r) && reply.find("changed") != std::string::npos);
     PcNpu::unload();
-    assert(releases == 2);
+    assert(releases == 3);
 }
 #endif

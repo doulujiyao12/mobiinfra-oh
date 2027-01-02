@@ -66,6 +66,7 @@ static napi_value Init(napi_env env, napi_value exports) {
         {"setCpuMemory", nullptr, Ok, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"initLogFile", nullptr, Ok, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"getLogs", nullptr, Empty, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"getPcNpuLogs", nullptr, Empty, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"clearLogs", nullptr, Ok, nullptr, nullptr, nullptr, napi_default, nullptr},
     };
     napi_define_properties(env, exports, sizeof(desc) / sizeof(desc[0]), desc);

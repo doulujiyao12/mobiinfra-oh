@@ -195,6 +195,16 @@ test('PC-NPU diagnostics isolate the latest model session and omit prompts and l
   assert.doesNotMatch(summary, /private|old|irrelevant/);
   assert.equal(pc.pcNpuDiagnostics('no pc data'), '');
 });
+test('PC-NPU v4 reports only measured control outcomes for the current session', () => {
+  const start = '[PC-NPU] load runtime=x90-resident-v4\n';
+  const summary = start + '[PC-NPU] diagnosis=OH_NNExecutor_Construct failed before embedding on p0a';
+  assert.match(pc.pcNpuDiagnostics(summary + ' w4a8=construct_null w4a16=run_ok'), /W4A16 单算子通过/);
+  assert.match(pc.pcNpuDiagnostics(summary + ' w4a8=run_ok mixed=construct_null'), /切片后创建执行器失败/);
+  assert.match(pc.pcNpuDiagnostics(summary + ' w4a8=run_ok mixed=run_ok'), /混合图均通过/);
+  assert.doesNotMatch(pc.pcNpuDiagnostics(summary + ' w4a8=mismatch mixed=run_ok'), /均通过/);
+  const retry = summary + ' w4a8=construct_null w4a16=run_ok\n' + start + '[PC-NPU] graph=p0a source=native_io';
+  assert.doesNotMatch(pc.pcNpuDiagnostics(retry), /W4A16|diagnosis/);
+});
 test('PC-NPU is PC-only, restores the previous selection and does not change phone modes', () => {
   const app = probe(), repo = modelConfigExports.PC_NPU_REPO;
   let unloads = 0;
